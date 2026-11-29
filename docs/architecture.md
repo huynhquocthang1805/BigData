@@ -4,8 +4,8 @@
 
 Hệ thống theo kiến trúc **Lambda rút gọn**: *batch layer* (Spark ETL trên dữ liệu lịch sử → dữ liệu huấn luyện
 cho TV3/TV4) và *speed layer* (Kafka + Spark Structured Streaming trên dữ liệu "thời gian thực"). Hai lớp dùng
-**chung một data contract và chung code QC** (`wq/contracts.py`, `wq/spark_transforms.py`) nên dữ liệu
-huấn luyện và dữ liệu phục vụ nhất quán với nhau.
+**chung hợp đồng dữ liệu và ngưỡng vật lý** (`wq/contracts.py`, `wq/spark_transforms.py`). Silver còn áp dụng
+QC batch cho qualifier, spike và flatline. Benchmark pH/WQI phản ánh kết quả hồi cứu trên bảng này.
 
 ```mermaid
 flowchart TB
@@ -39,17 +39,33 @@ flowchart TB
     SSS -->|serving_sink + ML online<br/>hourly_agg| PG
     SSS -.-> CK
     MODEL -. nạp .-> SSS
+    SV --> TARGETS[PySpark · pH theo giờ và CCME WQI theo ngày]
+    OCEAN[monthly_ocean.csv] --> COD[PySpark · COD theo trạm và tháng]
+    TARGETS --> BENCH[Persistence · Random Forest · GRU]
+    COD --> BENCH
+    BENCH --> FILES[Điểm test và dự báo từng mẫu]
+    FILES --> UI
+    FILES --> REPORT[Notebook và PDF thực nghiệm]
 ```
 
 Hệ thống có **hai chế độ chạy cùng một mã nguồn**, chọn bằng biến môi trường:
 
 | | Chế độ phát triển (mặc định) | Chế độ Big Data đầy đủ (`--env-file .env.bigdata`) |
 |---|---|---|
-| Dữ liệu | 10 trạm chuẩn (5,96 triệu giá trị) | 235 trạm USGS có đủ 5 thông số (mục tiêu ~118 triệu giá trị) |
+| Dữ liệu | 10 trạm chuẩn (5,96 triệu giá trị) | Silver 235 trạm USGS, 24.725.760 ô 15 phút. Độ phủ phụ thuộc vào trạm, biến và kỳ đo. |
 | Lưu trữ data lake + checkpoint | Thư mục `./data` chia sẻ | **HDFS** (`hdfs://namenode:8020/wq/...`), replication 2 |
 | Batch ETL | Spark `local[2]` | Spark **cluster** (`spark://spark-master:7077`) |
 | Máy cần | ≥ 4 CPU, 8 GB RAM | ≥ 6 CPU, 12 GB RAM |
-| Dùng cho | TV2/TV3/TV4 phát triển, thí nghiệm ML | Demo Big Data, benchmark hiệu năng (TV1) |
+| Dùng cho | Phát triển và thử giao diện | Benchmark pH, WQI, DO và đo hiệu năng Big Data |
+
+### Đường đi của một mẫu kiểm chứng
+
+1. PySpark đọc `hdfs://namenode:8020/wq/lake/silver/measurements`, kiểm kê các cột đo theo trạm và đối chiếu đúng tập 235 mã trong `config/stations_large.json`. Colab đọc bản sao của cùng các phân vùng Parquet trên Drive. Dữ liệu COD đến từ nguồn biển độc lập.
+2. Tại thời điểm cuối ô 15 phút đầu giờ, pH dùng 24 mốc theo giờ gần nhất để dự báo trước một giờ. WQI dùng bảy ngày liên tục để dự báo ngày kế tiếp. Với COD, ba lần đo gần nhất và tuổi của từng lần đo là đầu vào để dự báo đúng ba tháng sau.
+3. Hai mô hình học dùng chung tối đa 20.000 cửa sổ train cho mỗi chỉ số. Mỗi trạm đủ điều kiện có ít nhất một cửa sổ trong mẫu train. Tham số được chọn theo RMSE validation. Tất cả cửa sổ test đủ điều kiện được chấm cùng Persistence.
+4. WaterScope đọc Parquet dự báo và các bảng điểm từ `docs/report/three_targets/` cho mục **Kiểm chứng**. Mục **Dự báo** gọi FastAPI để phát dự báo theo yêu cầu. Notebook và trình tạo PDF dùng cùng tệp kết quả với Dashboard.
+
+[Kiểm kê Silver](report/three_targets/silver_stations.csv) · [Độ phủ theo trạm và tập](report/three_targets/coverage_stations.csv) · [Báo cáo kết quả](../output/pdf/du_bao_chat_luong_nuoc.pdf)
 
 ## 2. Thành phần và lý do lựa chọn
 
@@ -110,7 +126,7 @@ sequenceDiagram
 7. **Chỉ imputer *causal* được dùng online.** Streaming không biết tương lai ⇒ chỉ dùng phương pháp *filtering*
    (LOCF, Kalman filter, suy diễn tiến của DBN…). Phương pháp *smoothing* (nội suy 2 phía, MICE trên cả chuỗi)
    chỉ dùng offline. Interface có thuộc tính `causal` để kiểm soát.
-8. **Một data contract, một code QC cho batch & streaming** ⇒ tránh *training/serving skew*.
+8. **QC theo thời điểm sử dụng.** Batch và streaming dùng chung ngưỡng vật lý. Các bộ lọc batch cần quan trắc tương lai chỉ phục vụ phân tích hồi cứu.
 9. **Bài học Spark 4:** ANSI mode bật mặc định ⇒ `to_timestamp('rác')` **ném lỗi làm sập query**.
    Dùng `try_to_timestamp` / `try_cast` (unit test `test_parse_messages_handles_nulls_and_garbage`).
 10. **Parquet `TIMESTAMP_MICROS` (UTC)** thay vì INT96 mặc định ⇒ pandas/pyarrow của TV3/TV4 đọc đúng múi giờ.

@@ -11,7 +11,7 @@ triển khai bằng **Docker Compose**.
 
 ```mermaid
 flowchart LR
-    USGS[(USGS Water Data API<br/>10 trạm, 6 thông số, 15 phút)] -->|download_usgs.py| RAW[/data/raw: CSV/]
+    USGS[(USGS Water Data API<br/>235 trạm, 6 thông số, 15 phút)] -->|download_usgs.py| RAW[/data/raw: CSV/]
     RAW -->|Spark batch ETL| BRONZE[/bronze: Parquet long/] --> SILVER[/silver: Parquet wide, lưới 15'/]
     SILVER -->|train/valid| ML[Imputer TV3<br/>Forecaster TV4]
     SILVER -->|replay_producer.py| KAFKA{{Kafka topic<br/>wq.sensor.raw, 6 partitions}}
@@ -37,7 +37,7 @@ docker compose ps
 
 | Địa chỉ | Nội dung |
 |---|---|
-| http://localhost:8501 | Dashboard giám sát / dự báo / cảnh báo / pipeline |
+| http://localhost:8501 | WaterScope · Giám sát, Dự báo, Cảnh báo, Pipeline và Mô hình |
 | http://localhost:8000/docs | REST API (Swagger) |
 | http://localhost:8080 | Spark Master UI (2 worker) |
 | http://localhost:4040 | Spark UI của ứng dụng streaming (tab Structured Streaming) |
@@ -55,7 +55,25 @@ Bật thêm HDFS (1 NameNode + 2 DataNode, http://localhost:9870), tải 235 tr�
 chạy ETL trên cụm Spark, streaming đặt checkpoint trên HDFS. Cần Docker ≥ 6 CPU / 12 GB RAM; lần tải đầu mất lâu
 do giới hạn tốc độ của API USGS (script tự tiếp tục từ chỗ dừng). Chi tiết: [`docs/architecture.md`](docs/architecture.md).
 
-![Dashboard giám sát](docs/images/dashboard_monitoring.png)
+### Mở giám sát và dự báo cho danh mục 235 trạm
+
+WaterScope liệt kê toàn bộ danh mục PostgreSQL. Bộ lọc **Chỉ trạm có dữ liệu** thu hẹp danh sách xuống các trạm đã có quan trắc phục vụ. Khi HDFS đã có Silver của 235 trạm, chạy lệnh sau để nạp quan trắc của ba ngày đầu tháng 7 vào dashboard. Ngày kết thúc là cận trên mở, theo UTC.
+
+```powershell
+docker compose --env-file .env.bigdata run --rm --no-deps data-init python -m batch.backfill_station_history --stations all --start 2025-07-01 --end 2025-07-04
+```
+
+Lệnh ghi từng ngày, bổ sung mốc đo và ô cảm biến còn trống vào PostgreSQL, giữ giá trị đã có và các ô đã bị QC loại. Dòng cuối `stations_with_observations` cho biết bao nhiêu trạm trong danh mục có quan trắc trong khoảng đã chọn. Có thể nạp lại cùng kỳ hoặc đổi khoảng ngày. Checkpoint và watermark thuộc luồng Kafka–Spark riêng.
+
+Ở **Dự báo**, chọn trạm, thông số, phương pháp rồi bấm **Dự báo ngay**. Danh sách thông số dựa trên quan trắc trong 48 giờ tính ngược từ mốc mới nhất của trạm. API tiếp tục dùng mô hình phục vụ đã cấu hình cho DO. Nhiệt độ nước, pH, độ dẫn điện riêng, độ đục và lưu lượng dùng giá trị cùng giờ ngày trước hoặc giá trị gần nhất theo lựa chọn. Màn hình ghi đơn vị và thời điểm đích ở 1, 3, 6 và 24 giờ. Ví dụ API cho nhiệt độ nước là `/stations/USGS-01400500/forecast?target=water_temp`. Dự báo lịch sử do streaming ghi hiện áp dụng cho DO.
+
+Trong **Mô hình → Huấn luyện theo trạm**, chọn **Dự báo theo thông số** để so Ridge, Persistence và Seasonal Naive trên cùng tập đánh giá của trạm. Để chấm một thông số trên toàn bộ Silver bằng Spark và hiển thị bảng trong **Benchmark dự báo**, dùng ví dụ sau. Thay `water_temp` ở cả tên thông số và tên tệp khi đổi biến. Các mức MAE/RMSE dùng đơn vị riêng của từng cảm biến.
+
+```powershell
+docker compose --env-file .env.bigdata run --rm --no-deps data-init python -m benchmarks.bench_forecast --master spark://spark-master:7077 --split test --target water_temp --out data/report/forecast-water_temp-test.csv --per-station-out data/report/forecast-water_temp-test-stations.csv
+```
+
+![WaterScope giám sát trạm Connecticut River tại Thompsonville](docs/images/dashboard_monitoring.png)
 
 ## Kết quả nổi bật (máy thử 4 vCPU — xem [`benchmarks/README.md`](benchmarks/README.md))
 
@@ -100,8 +118,6 @@ do giới hạn tốc độ của API USGS (script tự tiếp tục từ chỗ 
 
 ## Dữ liệu
 
-USGS Water Data OGC API (`api.waterdata.usgs.gov`, collection `continuous`), 10 trạm sông tại Mỹ,
-2023-01-01 → 2025-12-31, 6 thông số: nhiệt độ nước (00010), độ dẫn điện (00095), pH (00400),
-oxy hòa tan DO (00300), độ đục (63680), lưu lượng (00060). Khoảng **5,96 triệu giá trị đo** thô →
-**1.052.160 dòng** silver (lưới 15 phút). Danh sách trạm: [`config/stations.json`](config/stations.json).
-Chia theo thời gian: train 2023–2024, valid 2025 H1, test 2025 H2 (streaming demo phát lại giai đoạn test).
+Thực nghiệm chính xét 235 trạm USGS giai đoạn 01/2023–12/2025, với khoảng 130 triệu giá trị đo thô và 24.725.760 dòng Silver trên lưới 15 phút. Dữ liệu gồm nhiệt độ nước (00010), độ dẫn điện riêng (00095), pH (00400), oxy hòa tan (00300), độ đục (63680) và lưu lượng (00060). [Danh mục 235 trạm](config/stations_large.json)
+
+Cấu hình Big Data dùng `.env.bigdata`, Spark và HDFS. Chia tập theo thời gian với train 2023–2024, validation nửa đầu 2025 và test nửa cuối 2025. Báo cáo ghi số trạm và số quan trắc chấm được cho từng thí nghiệm. Cấu hình demo mặc định dùng bộ 10 trạm. [Kết quả DO và lệnh chạy ba kịch bản](docs/report/validation_va_test_do.md)
