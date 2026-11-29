@@ -27,6 +27,8 @@
 - Ridge có kết quả dự báo trên 229/235 trạm. So với baseline tốt nhất từng khoảng, RMSE test giảm 23,08% ở 1 giờ, 39,21% ở 3 giờ, 21,61% ở 6 giờ và 5,11% ở 24 giờ. Trong thí nghiệm che thêm 10% và giữ cùng mô hình Ridge, LOCF cho RMSE thấp hơn Kalman ở cả bốn khoảng. [Kết quả dự báo](validation_va_test_do.md)
 - Trong thí nghiệm ba kịch bản trên 235 trạm, che thêm 20% DO theo đoạn rồi điền LOCF nâng độ phủ dự báo từ 69,40% lên 99,44% ở 24 giờ, thêm trung bình 218.470 dự báo mỗi seed. Trên các mốc khôi phục mà lịch sử gốc cũng dự báo được, RMSE là 0,7373 mg/L với LOCF và 0,6101 mg/L với lịch sử gốc. Trên các mốc cả ba kịch bản đều phát được dự báo, sai số bằng nhau. [Kết quả ba kịch bản](validation_va_test_do.md#kết-quả-ba-kịch-bản)
 
+Trong kiểm chứng hồi cứu trên Silver 235 trạm, Random Forest đạt RMSE pH 0,05609 trên 866.220 mẫu và RMSE WQI 4,6842 điểm trên 37.553 mẫu. Persistence có MAE thấp hơn ở cả hai chỉ số. Trên nguồn COD biển độc lập, GRU đạt RMSE 0,4996 mg/L và R² 0,3209 trên 682 trạm. Kết quả gộp COD chỉ có một kỳ test ở mỗi trạm. [Báo cáo chỉ số và phạm vi chấm](ch5_du_bao_ba_chi_so.md)
+
 ## 6.2 Hạn chế
 
 1. Cụm Spark, HDFS và Kafka chạy trên **một máy vật lý** (các container chia sẻ CPU và ổ đĩa), nên kết quả mở rộng
@@ -51,4 +53,4 @@
 - Kết nối nguồn thời gian thực (endpoint `latest-continuous` của USGS hoặc giao thức MQTT từ cảm biến).
 - Huấn luyện lại định kỳ và theo dõi trôi dữ liệu (data drift), quản lý mô hình bằng MLflow.
 - Mở rộng thông số liên quan vi khuẩn lam (chlorophyll, phycocyanin) theo hướng của bài báo [2].
-- Cảnh báo đa kênh (email/Telegram) và chỉ số chất lượng nước tổng hợp (WQI).
+- Mở rộng cảnh báo đa kênh (email/Telegram) và kiểm chứng khả năng phát cảnh báo sớm từ dự báo WQI theo ngày.

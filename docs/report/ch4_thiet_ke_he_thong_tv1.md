@@ -5,6 +5,8 @@
 
 ## 4.1 Kiến trúc tổng thể
 
+Nhánh kiểm chứng hồi cứu đọc Silver trên HDFS, đối chiếu 235 trạm, rồi tạo nhãn pH theo giờ và WQI theo ngày. Nhánh COD đọc quan trắc biển theo tháng. Ba chuỗi đi qua cùng chương trình so sánh Persistence, Random Forest và GRU. Mục **Kiểm chứng** trên Dashboard và báo cáo PDF đọc cùng một bảng dự báo test. [Sơ đồ và các bước tạo mẫu](../architecture.md#đường-đi-của-một-mẫu-kiểm-chứng)
+
 Hệ thống được tổ chức theo kiến trúc Lambda [6] rút gọn gồm năm lớp (Hình 4.1):
 
 - **Lớp thu thập:** script tải dữ liệu USGS theo trạm × thông số × năm từ hai nguồn: Water Data OGC API (collection
