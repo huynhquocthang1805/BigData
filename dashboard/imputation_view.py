@@ -16,38 +16,53 @@ NAMES = {"locf": "LOCF", "ewm": "Trung bình mũ", "rolling_median": "Trung vị
          "gain": "GAIN", "pgain": "PGAIN · Pearson"}
 
 
-def show_imputation(station, split):
+def show_imputation(station, split, lake=None):
+    from dashboard.station_catalog import station_profile
     cfg = tuning.load()
-    start, stop = map(date.fromisoformat, contracts.SPLITS[split])
+    try:
+        windows, channels = station_profile(station, lake)
+    except (ValueError, OSError) as exc:
+        st.warning(f"Không đọc được kỳ huấn luyện của trạm {station}. {exc}")
+        return
+    if windows != contracts.SPLITS:
+        st.info("Trạm bắt đầu đo muộn. Dữ liệu được chia theo ngày riêng và chấm tách khỏi nhóm trạm chuẩn.")
+    if not channels:
+        st.info("Chưa đủ số đo để huấn luyện tại trạm này.")
+        return
+    missing = [contracts.LABELS_VI[c] for c in contracts.CORE_VARIABLES if c not in channels]
+    if missing:
+        st.caption("Chưa đủ 32 số đo trong tập huấn luyện cho " + ", ".join(missing) + ".")
+    start, stop = map(date.fromisoformat, windows[split])
     end = stop - timedelta(days=1)
     dates = st.date_input("Khoảng đánh giá (UTC)", (start, end), min_value=start,
-                          max_value=end, format="DD/MM/YYYY", key=f"imp_dates_{split}")
+                          max_value=end, format="DD/MM/YYYY", key=f"imp_dates_{split}_{start}_{end}")
     available = [name for name in NAMES if name != "annual" or OUTPUT.is_file()]
     selected = st.multiselect("Mô hình so sánh", available, default=["locf", "kalman", "gan", "gain", "pgain"],
                               format_func=NAMES.get)
     left, right = st.columns(2)
-    target = left.selectbox("Thông số trên biểu đồ", contracts.CORE_VARIABLES,
-                            index=contracts.CORE_VARIABLES.index("dissolved_oxygen"),
+    target = left.selectbox("Thông số trên biểu đồ", channels,
+                            index=channels.index("dissolved_oxygen") if "dissolved_oxygen" in channels else 0,
                             format_func=contracts.LABELS_VI.get)
     kind = right.radio("Kiểu che", ["block", "random"], horizontal=True,
                        format_func={"block": "Mất liên tục", "random": "Ngẫu nhiên"}.get)
     rate = left.slider("Tỷ lệ che (%)", 1, 50, 10)
     duration = right.slider("Độ dài đoạn che (giờ)", 1, 24, 6, disabled=kind != "block")
     seed = int(st.number_input("Seed để lặp lại thí nghiệm", 0, 999999, 42))
-    st.caption(f"Huấn luyện trên 2023–2024. Dùng chung các ô che để đánh giá. GAN chạy {cfg.gan_steps} bước, "
+    st.caption(f"Huấn luyện từ {windows['train'][0]} đến trước {windows['train'][1]} · {len(channels)} thông số. "
+               f"Dùng chung các ô che để đánh giá. GAN chạy {cfg.gan_steps} bước, "
                f"learning rate {cfg.gan_lr:g}. PGAIN chọn tối đa {cfg.pearson_k} thông số liên quan theo Pearson.")
     if len(dates) != 2 or not selected:
         st.info("Chọn đủ hai ngày và ít nhất một mô hình.")
         return
     period = (dates[0].isoformat(), (dates[1] + timedelta(days=1)).isoformat())
-    signature = (station, split, period, target, selected, kind, rate, duration, seed, cfg.model_dump_json())
+    signature = (lake, station, split, period, target, selected, kind, rate, duration, seed, cfg.model_dump_json())
     if st.button("Huấn luyện và so sánh", type="primary", disabled=station is None):
         st.session_state.pop("imputation_run", None)
         status = st.progress(0, text="Đang đọc Silver…")
         try:
             scores, preview, artifacts = train_station(
                 station, split, "imputation", kind, rate / 100, target, selected=selected, seed=seed,
-                block_steps=duration * 4, period=period,
+                block_steps=duration * 4, period=period, lake=lake,
                 progress=lambda i, n, name: status.progress(i / n, text=f"{i+1}/{n} · {NAMES[name]}"))
             st.session_state.imputation_run = (signature, scores, preview, artifacts)
         except Exception as exc:

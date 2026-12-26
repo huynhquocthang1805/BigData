@@ -2,11 +2,44 @@
 
 ## Dùng ngay trên máy hiện tại
 
-Mở [Điền khuyết](http://localhost:8501/?view=imputation&station=USGS-01400500). Chọn trạm, tập validation hoặc test, khoảng ngày UTC và loại thông số. Chọn các mô hình cần so sánh, tỷ lệ che, mất theo đoạn hoặc ngẫu nhiên và seed. Bấm **Huấn luyện và so sánh**. Biểu đồ cho phép đổi tiêu chí, chọn ngày mất dữ liệu, bật từng đường, xem giá trị đo gốc và tải CSV. Tệp joblib tải từ đây chỉ dành cho trạm đã chọn.
+Mở [Điền khuyết](http://localhost:8501/?view=imputation&station=USGS-01184000). Chọn **Nguồn Silver** ở thanh bên, tìm trạm theo mã USGS hoặc tên, chọn tập validation hoặc test, khoảng ngày UTC và loại thông số. Chọn các mô hình cần so sánh, tỷ lệ che, mất theo đoạn hoặc ngẫu nhiên và seed. Bấm **Huấn luyện và so sánh**. Biểu đồ cho phép đổi tiêu chí, chọn ngày mất dữ liệu, bật từng đường, xem giá trị đo gốc và tải CSV. Tệp joblib tải từ đây chỉ dành cho trạm đã chọn.
 
 [Giám sát](http://localhost:8501/) cho phép so sánh thêm ba trạm trong cùng khoảng thời gian và tải số đo CSV. [Pipeline](http://localhost:8501/?view=pipeline) lấy trạng thái thực từ Spark Master và số task từ các executor của ứng dụng streaming. [Quản trị](http://localhost:8501/?view=admin) cho phép thay đổi số bước, learning rate và số thông số dùng ở PGAIN. Không chia sẻ tài khoản quản trị hoặc mật khẩu trong lúc trình chiếu.
 
-### Mô hình và kiểm chứng
+## Huấn luyện cho 235 trạm
+
+Trong [Mô hình](http://localhost:8501/?view=models), mở **Huấn luyện theo trạm** để chọn điền khuyết hoặc dự báo. Cả hai trang ưu tiên kho `data/lake_235` khi có dữ liệu và cho phép chuyển về kho mặc định. Danh sách trạm local chỉ gồm các mã trong danh mục có phân vùng Parquet. Mở **Độ phủ mô hình theo thông số** để tải danh sách trạm và các mốc chia tập sau huấn luyện. Danh sách này độc lập với các trạm đang phát dữ liệu qua Kafka.
+
+Từ thư mục gốc, khi đã có Silver đủ các cột cho [235 trạm](../config/stations_large.json), chạy các lệnh sau. Lệnh huấn luyện ghi đè ba tệp `models/imputer_{gan,gain,pgain}.joblib` sau khi kiểm tra đủ trạm. Dùng tùy chọn `--output models/experiment` để lưu riêng khi cần giữ bản cũ.
+
+```powershell
+docker compose up -d dashboard
+docker compose exec -T dashboard python -m batch.train_network --workers 4
+```
+
+Trên máy mới chưa có Silver, có thể sao chép riêng thư mục `data/lake_235/silver/measurements` của máy A. Nếu cần tạo từ đầu, sau khi dashboard khởi động, chạy hai lệnh dưới đây **trước** lệnh huấn luyện. Cần Internet để lấy dữ liệu USGS. Bỏ qua bước này khi đã có kho đầy đủ vì ETL sẽ ghi lại dữ liệu trong kho đích.
+
+```powershell
+docker compose exec -T dashboard python -m ingestion.download_usgs --stations-file config/stations_large.json --out data/raw_235 --workers 4
+docker compose exec -T dashboard python -m batch.etl_usgs --raw data/raw_235 --lake data/lake_235 --master "local[4]"
+```
+
+[train_network.py](../batch/train_network.py) phân mỗi trạm cho một tiến trình CPU, đọc một phân vùng Silver mỗi lần. Tham số `--workers` là số tiến trình song song trên máy huấn luyện. Cách chạy Spark trên nhiều máy được trình bày bên dưới. Chạy thực tế tại máy dự án với 6 tiến trình và 300 bước mất khoảng 56 giây cho 16.422.144 dòng train và 4.066.176 dòng validation trên lưới 15 phút. Thời gian này không gồm tải dữ liệu, ETL hoặc khởi động Docker.
+
+- Mỗi trạm có một GAN, một GAIN và một PGAIN, tổng cộng 705 mô hình được lưu trong ba tệp. Cả 235 trạm đủ dữ liệu train cho nhiệt độ nước và độ dẫn điện, 234 cho oxy hòa tan, 234 cho độ đục và 232 cho pH. [USGS-04183038](http://localhost:8501/?view=imputation&station=USGS-04183038) chỉ đủ hai thông số đầu.
+- 234 trạm dùng tập train 2023–2024, validation nửa đầu 2025 và test nửa cuối 2025. Với [USGS-06893100](http://localhost:8501/?view=imputation&station=USGS-06893100), dữ liệu chất lượng nước bắt đầu muộn. [Quy tắc chia ngày](../wq/station_windows.py) lấy mốc 70% và 85% theo thứ tự ngày có quan trắc, làm tròn xuống. Trạm này dùng ngày 17–26/12/2025 để train, 27–28/12 để validation và 29–31/12 để test. Mô hình của trạm chỉ điền từ 27/12. Kỳ đánh giá ngắn nên báo cáo riêng.
+- Thư mục `data/report` chứa `network-coverage.csv` với các mốc bắt đầu train, valid, test và ngày kết thúc loại trừ theo UTC. Hai tệp `imputation-adversarial-234-valid.csv` và `imputation-late-valid.csv` chứa kết quả validation từng nhóm. Có thể chọn từng tệp ở **Mô hình → So sánh điền khuyết**.
+
+Kết quả oxy hòa tan gộp cho nhóm 234 trạm, che 10% với seed gốc 42 và cùng mặt nạ cho mọi phương pháp trong mỗi trạm. RMSE theo mg/L được tính trên các ô có kết quả.
+
+| Kiểu mất | LOCF | GAN | GAIN | PGAIN | Số ô LOCF chấm được | Số ô mỗi mạng chấm được |
+|---|---:|---:|---:|---:|---:|---:|
+| Theo đoạn | 0,557 | 0,690 | 0,685 | 0,689 | 332.062 | 332.291 |
+| Ngẫu nhiên | 0,108 | 0,280 | 0,261 | 0,257 | 332.264 | 332.291 |
+
+Trong phép đo này LOCF có RMSE thấp nhất, còn ba mạng điền đủ các ô bị che. Huấn luyện không tự đổi phương pháp đang phục vụ. Có thể chọn phương pháp đã huấn luyện trong **Quản trị**. Giao diện thí nghiệm dùng seed và độ dài đoạn theo lựa chọn của người dùng nên sai số có thể khác bảng tổng hợp.
+
+### Mô hình và kiểm chứng trên bộ 10 trạm
 
 - GAN có điều kiện dùng bộ phân biệt cho toàn bộ hàng dữ liệu. Mẫu thật và mẫu sinh có cùng vị trí thiếu tự nhiên. Bộ phân biệt học nhận ra hàng được thay một số giá trị đã biết bằng giá trị sinh.
 - GAIN dùng bộ phân biệt từng ô và hé lộ một phần mặt nạ quan trắc theo [Yoon và cộng sự, 2018](https://proceedings.mlr.press/v80/yoon18a.html).
@@ -29,11 +62,11 @@ Chạy lại trong container dashboard của bản một máy từ thư mục g�
 
 ```bash
 docker compose exec -T dashboard python -m benchmarks.bench_imputation_tv3 --methods locf gan gain pgain --split valid --seeds 42 --out data/report/imputation-adversarial-valid.csv
-docker compose exec -T dashboard python -m wq.models.imputers_tv3 --method pgain --stations core --out models/imputer_pgain.joblib
-docker compose exec -T dashboard python -m wq.models.validate models/imputer_pgain.joblib
+docker compose exec -T dashboard python -m wq.models.imputers_tv3 --method pgain --stations core --out models/core_pgain.joblib
+docker compose exec -T dashboard python -m wq.models.validate models/core_pgain.joblib
 ```
 
-Có thể thay pgain bằng gan hoặc gain ở cả tên mô hình và tên tệp. Huấn luyện dùng thông số đã lưu của quản trị. Benchmark ở lệnh đầu dùng tham số chuẩn. Chỉ dùng joblib do bạn huấn luyện hoặc đã kiểm tra nguồn. Khi có đủ mô hình cho danh mục, admin có thể chọn phương pháp và lưu. Driver phát mô hình đến các executor qua Spark broadcast. API dùng cùng tệp trên máy A. Chọn lại **Theo Docker** để quay về phương pháp mặc định. Với 235 trạm, chuẩn bị Silver đầy đủ rồi dùng --stations all và --lake trỏ tới kho tương ứng. Khi huấn luyện phân tán, chỉ định --master spark://spark-master:7077, dùng Silver chung trên HDFS và bảo đảm còn core trống.
+Có thể thay pgain bằng gan hoặc gain ở cả tên mô hình và tên tệp. Huấn luyện dùng thông số đã lưu của quản trị. Benchmark ở lệnh đầu dùng tham số chuẩn. Chỉ dùng joblib do bạn huấn luyện hoặc đã kiểm tra nguồn. Tệp `core_pgain.joblib` dùng để kiểm chứng riêng, tránh ghi đè tệp phục vụ 235 trạm. Driver phát mô hình được chọn đến các executor qua Spark broadcast. API dùng cùng tệp trên máy A. Chọn lại **Theo Docker** để quay về phương pháp mặc định.
 
 ## Chạy hai máy vật lý
 

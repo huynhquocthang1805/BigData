@@ -20,16 +20,18 @@ from wq.models.adversarial import AdversarialImputer, METHODS
 
 def train_station(station: str, split: str, task: str, missing_type: str, missing_rate: float,
                   target: str = "dissolved_oxygen", *, selected=None, seed=42, block_steps=(4, 96),
-                  period=None, progress=None):
+                  period=None, progress=None, lake=None):
     if split not in ("valid", "test"):
         raise ValueError("Chọn valid hoặc test.")
-    start, end = contracts.SPLITS[split]
+    from dashboard.station_catalog import station_profile
+    windows, _ = station_profile(station, lake)
+    start, end = windows[split]
     if period is not None:
         if not start <= period[0] < period[1] <= end:
             raise ValueError("Khoảng đánh giá nằm ngoài tập đã chọn.")
         start, end = period
-    train = read_silver([station], *contracts.SPLITS["train"])
-    evaluation = read_silver([station], start, end)
+    train = read_silver([station], *windows["train"], lake=lake)
+    evaluation = read_silver([station], start, end, lake=lake)
     if train.empty or evaluation.empty:
         raise ValueError("Trạm cần có dữ liệu Silver trong cả giai đoạn huấn luyện và đánh giá.")
 
@@ -56,6 +58,8 @@ def train_station(station: str, split: str, task: str, missing_type: str, missin
                 progress(i, len(models), model.name)
             started = perf_counter()
             model.fit(train)
+            if model.name in METHODS and windows != contracts.SPLITS:
+                model.stations_[station].available_from = windows["valid"][0]
             fit_s = perf_counter() - started
             started = perf_counter()
             predictions = model.transform(masked)

@@ -62,6 +62,7 @@ class StationModel:
     neighbors: np.ndarray
     generator: list[np.ndarray]
     losses: list[tuple[float, float]]
+    available_from: str | None = None
 
 
 def _inputs(x, visible, lag, phase, neighbors, noise):
@@ -190,12 +191,15 @@ class AdversarialImputer(BaseImputer):
             group = rows.sort_values("ts").reindex(columns=["ts", *state.columns])
             x, lag, phase = _features(group, state)
             missing = ~np.isfinite(x)
+            if state.available_from:
+                eligible = pd.to_datetime(group.ts, utc=True) >= pd.Timestamp(state.available_from, tz="UTC")
+                missing &= eligible.to_numpy()[:, None]
             restored = group[state.columns].to_numpy(dtype=float, copy=True)
             for start in range(0, len(group), 1024):
                 sl = slice(start, start + 1024)
                 if not missing[sl].any():
                     continue
-                inputs = _inputs(x[sl], ~missing[sl], lag[sl], phase[sl], state.neighbors, .005)
+                inputs = _inputs(x[sl], np.isfinite(x[sl]), lag[sl], phase[sl], state.neighbors, .005)
                 correction, _ = _forward(state.generator, inputs)
                 normalized = lag[sl] + correction.reshape(lag[sl].shape)
                 values = state.minimum + normalized.clip(0, 1) * state.span

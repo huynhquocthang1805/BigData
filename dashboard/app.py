@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 from html import escape
-import json
 import os
-from pathlib import Path
 from urllib.parse import urlsplit
 
 import pandas as pd
@@ -16,6 +14,7 @@ from dashboard.design import COLORS, PAGES, brand, chart, hero, icon, metrics, p
 from dashboard.lab_view import show_lab
 from dashboard.target_view import show_targets
 from dashboard.period import period
+from wq import contracts
 from wq.config import get_settings
 
 API = os.getenv("WQ_API_URL", "http://localhost:8000")
@@ -67,27 +66,39 @@ if page == "Kiểm chứng":
     st.stop()
 
 if page in ("Mô hình", "Điền khuyết"):
-    catalog = Path(get_settings().stations_file)
-    if not catalog.is_file():
-        catalog = Path("config/stations_large.json")
-    catalog_rows = json.loads(catalog.read_text(encoding="utf-8"))["stations"]
+    from dashboard.station_catalog import network_coverage, sources
+    settings = get_settings()
+    lakes = sources(settings.lake_path, settings.stations_file)
+    if not lakes:
+        st.warning("Chưa có dữ liệu Silver cho các trạm đã cấu hình.")
+        st.stop()
+    lake = st.sidebar.selectbox("Nguồn Silver", list(lakes),
+                                format_func=lambda path: f"{len(lakes[path])} trạm · {path.split('/')[-1]}",
+                                key="lab_source")
+    labels = lakes[lake]
+    coverage = network_coverage(lake)
+    if not coverage.empty:
+        coverage = coverage.loc[coverage.index.isin(labels)]
+        with st.sidebar.expander("Độ phủ mô hình theo thông số"):
+            for channel in contracts.CORE_VARIABLES:
+                st.write(f"{contracts.LABELS_VI[channel]} · {coverage[channel].sum()}/{len(labels)} trạm")
+            st.download_button("Tải danh sách trạm và kỳ huấn luyện", coverage.to_csv(),
+                               "network-coverage.csv", "text/csv")
     if page == "Điền khuyết":
         from dashboard.imputation_view import show_imputation
         hero(page, "So sánh trên cùng số đo ẩn và tải mô hình theo trạm.", "Silver · USGS")
-        ids = [row["station_id"] for row in catalog_rows]
-        labels = {row["station_id"]: f"{row['station_id']} · {row['name']}" for row in catalog_rows}
+        ids = list(labels)
         preferred = st.session_state.get("selected_station", st.query_params.get("station"))
         station = st.sidebar.selectbox("Trạm thử nghiệm", ids, format_func=labels.get,
                                        index=ids.index(preferred) if preferred in ids else 0)
         st.session_state["selected_station"] = station
         split = st.sidebar.radio("Tập đánh giá", ["valid", "test"],
-                                 format_func={"valid": "Validation · 01–06/2025", "test": "Test · 07–12/2025"}.get)
+                                 format_func={"valid": "Validation", "test": "Test"}.get)
         with st.container(border=True):
-            show_imputation(station, split)
+            show_imputation(station, split, lake)
         st.stop()
     hero(page, "So sánh sai số, huấn luyện theo trạm và xuất kết quả.", "Silver · USGS")
-    show_lab({row["station_id"]: f"{row['station_id']} · {row['name']}" for row in catalog_rows},
-             st.session_state.get("selected_station", st.query_params.get("station")))
+    show_lab(labels, st.session_state.get("selected_station", st.query_params.get("station")), lake)
     st.stop()
 
 try:
