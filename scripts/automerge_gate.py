@@ -5,6 +5,10 @@ máy kiểm tra được (docs/TEAM_TASKS.md mục 6.4). Không đạt thì đ�
 head SHA) và chờ bot review hoặc TV1. Những điều cần phán đoán (đạt tiêu chí của việc chưa, rò rỉ dữ liệu,
 mô hình trên dữ liệu thật, số liệu báo cáo) do bot review chấm sau khi merge.
 
+PR do workflow Auto PR mở (tác giả `github-actions[bot]`) được tính như PR của người đã push nhánh, ghi trong
+dòng đánh dấu ở đầu mô tả PR. Người push có quyền admin của repo (TV1) thì không vướng luật "cần TV1 duyệt"
+(file hạ tầng, file của TV1); các luật về test, dữ liệu và kích thước vẫn áp dụng cho mọi người.
+
 Biến môi trường: GITHUB_TOKEN, REPO (owner/name), HEAD_SHA, PRS (JSON danh sách PR của lượt CI).
 """
 from __future__ import annotations
@@ -21,6 +25,8 @@ BASE_BRANCH = "main"
 MAX_FILE_MB = 5
 TEAM_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 MARKER = "<!-- automerge-gate:{sha} -->"
+BOT = "github-actions[bot]"
+PUSHER_RE = re.compile(r"<!-- auto-pr pusher:([A-Za-z0-9-]+) -->")
 
 # Sửa, thêm hay xóa bất kỳ file nào ở đây => không tự merge (hạ tầng, contract, quy trình, cấu hình test).
 BLOCKED = (".github/", "docker/", "deploy/", "streaming/", "data/", "docker-compose.yml", "Makefile",
@@ -48,23 +54,36 @@ def is_test_file(path: str) -> bool:
     return path.startswith("tests/") or os.path.basename(path) == "conftest.py"
 
 
-def check(pr: dict, files: list[dict], sizes: dict[str, int], repo: str) -> list[str]:
-    """Danh sách lý do KHÔNG tự merge (rỗng = được merge). `files` theo định dạng API pulls/{n}/files."""
+def author(pr: dict) -> str | None:
+    """Người chịu trách nhiệm PR: người push nhánh nếu PR do workflow Auto PR mở, không thì người mở PR."""
+    login = (pr.get("user") or {}).get("login")
+    if login != BOT:
+        return login
+    m = PUSHER_RE.search(pr.get("body") or "")
+    return m.group(1) if m else None
+
+
+def check(pr: dict, files: list[dict], sizes: dict[str, int], repo: str, admin: bool = False) -> list[str]:
+    """Danh sách lý do KHÔNG tự merge (rỗng = được merge). `files` theo định dạng API pulls/{n}/files.
+
+    `admin`: người push/mở PR có quyền admin của repo (TV1), bỏ qua các luật chỉ để chờ TV1 duyệt."""
     problems: list[str] = []
     if pr["base"]["ref"] != BASE_BRANCH:
         problems.append(f"PR vào `{pr['base']['ref']}`, không phải `{BASE_BRANCH}`.")
     head_repo = (pr["head"].get("repo") or {}).get("full_name")
     if head_repo != repo:
         problems.append("PR từ fork: chỉ PR từ nhánh nằm trong repo này mới được tự merge.")
-    if pr.get("author_association") not in TEAM_ASSOCIATIONS:
+    # Chỉ người có quyền ghi mới push được nhánh vào repo, nên PR bot mở từ nhánh trong repo là của thành viên
+    bot_pr = (pr.get("user") or {}).get("login") == BOT and head_repo == repo
+    if pr.get("author_association") not in TEAM_ASSOCIATIONS and not bot_pr:
         problems.append(f"Tài khoản `{pr['user']['login']}` không phải thành viên có quyền ghi của repo.")
     for f in files:
         name, status, prev = f["filename"], f["status"], f.get("previous_filename") or ""
         paths = [name] + ([prev] if prev else [])
         hit = next((p for p in paths if is_blocked(p)), None)
-        if hit:
+        if hit and not admin:
             problems.append(f"`{hit}`: file hạ tầng, contract hoặc quy trình, cần TV1 duyệt.")
-        if status != "added" and any(p.startswith(TV1_OWNED) for p in paths):
+        if not admin and status != "added" and any(p.startswith(TV1_OWNED) for p in paths):
             problems.append(f"`{name}`: sửa file đã có của TV1 ({status}), cần TV1 duyệt.")
         if status != "removed" and name.lower().endswith(BINARY_EXT):
             problems.append(f"`{name}`: không commit mô hình hoặc dữ liệu nhị phân; ghi lệnh tái lập trong PR.")
@@ -131,7 +150,12 @@ def handle(repo: str, number: int, head_sha: str) -> None:
     files = paged(f"/repos/{repo}/pulls/{number}/files")
     st, tree = api("GET", f"/repos/{repo}/git/trees/{head_sha}?recursive=1")
     sizes = {t["path"]: t.get("size", 0) for t in (tree or {}).get("tree", []) if t.get("type") == "blob"} if st == 200 else {}
-    problems = check(pr, files, sizes, repo)
+    login = author(pr)
+    admin = False
+    if login:
+        st, perm = api("GET", f"/repos/{repo}/collaborators/{login}/permission")
+        admin = st == 200 and perm.get("permission") == "admin"
+    problems = check(pr, files, sizes, repo, admin=admin)
     if problems:
         print(f"PR #{number}: không tự merge\n  " + "\n  ".join(problems))
         comment_once(repo, number, head_sha,
