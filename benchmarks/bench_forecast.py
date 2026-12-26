@@ -11,7 +11,6 @@ from wq import contracts
 from wq.config import get_settings
 from wq.models.forecast_experiment import SCORE_COLUMNS, evaluate_forecast
 from wq.spark_ml import read_silver_sdf
-from wq.spark_utils import build_spark
 
 
 def run_benchmark(spark, lake: str, split: str, target: str = "dissolved_oxygen") -> pd.DataFrame:
@@ -48,6 +47,8 @@ def summarize(parts: pd.DataFrame) -> pd.DataFrame:
 
 
 def main() -> None:
+    from wq.spark_utils import build_spark
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lake", default=get_settings().lake_path)
     parser.add_argument("--master")

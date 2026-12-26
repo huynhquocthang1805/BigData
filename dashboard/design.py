@@ -18,6 +18,7 @@ COLORS = {"raw": BLUE, "imputed": "#9860ce", "forecast": "#00877a", "threshold":
 PAGES = {
     "Giám sát": ("activity", "Giám sát chất lượng nước"),
     "Dự báo": ("chart-line", "Dự báo chất lượng nước"),
+    "Điền khuyết": ("activity", "So sánh mô hình điền khuyết"),
     "Cảnh báo": ("bell", "Cảnh báo chất lượng nước"),
     "Pipeline": ("server", "Hiệu năng pipeline"),
     "Mô hình": ("flask", "Phòng thí nghiệm mô hình"),

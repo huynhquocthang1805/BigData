@@ -1,10 +1,27 @@
-# Controller host. Use with docker-compose.yml and .env.bigdata (HDFS).
+# Controller host. Use with docker-compose.yml and --profile hdfs.
 networks:
   default:
     external: true
     name: ${WQ_CLUSTER_NETWORK:-waterscope-private}
 services:
+  kafka:
+    ports: !reset []
+  postgres:
+    ports: !reset []
+  spark-master:
+    ports: !override ["127.0.0.1:8080:8080"]
+  spark-worker-1:
+    ports: !override ["127.0.0.1:8081:8081"]
+  spark-worker-2:
+    ports: !override ["127.0.0.1:8082:8082"]
+  namenode:
+    ports: !override ["127.0.0.1:9870:9870"]
+  api:
+    ports: !override ["127.0.0.1:8000:8000"]
   stream-processor:
+    ports: !override ["127.0.0.1:4040:4040"]
     environment:
       WQ_CORES_MAX: "${WQ_STREAM_CORES:-6}"
       WQ_SHUFFLE_PARTITIONS: "${WQ_CLUSTER_PARTITIONS:-12}"
+      WQ_LAKE_PATH: hdfs://namenode:8020/wq/distributed/replay
+      WQ_CHECKPOINT_PATH: hdfs://namenode:8020/wq/distributed/checkpoints

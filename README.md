@@ -1,5 +1,19 @@
 # Water Quality Monitoring, Imputation & Prediction — Big Data Pipeline
 
+## Lấy bản WaterScope trên nhánh main
+
+```bash
+git clone --branch main --single-branch https://github.com/huynhquocthang1805/BigData.git WaterScope
+cd WaterScope
+docker compose up -d --build
+```
+
+Mở [WaterScope](http://localhost:8501/) khi API đã sẵn sàng. Bản demo dùng Silver 10 trạm có sẵn trong Git. Để triển khai nhiều máy, dùng [hướng dẫn cho 3 laptop qua Tailscale](docs/huong_dan_3_laptop_tailscale.md) từ bước 1, tránh chạy đồng thời hai bản trên cùng cổng.
+
+[Báo cáo 16 phương pháp và mô hình](docs/report/bao_cao_tat_ca_mo_hinh.md) · [Điền khuyết theo từng seed](docs/report/tables/waterscope_dien_khuyet_theo_seed.csv) · [Dự báo 6 thông số](docs/report/tables/waterscope_du_bao_cam_bien.csv)
+
+[Chạy trên hai máy vật lý và huấn luyện GAN, GAIN, PGAIN](docs/gan_va_cum_spark.md) · [So sánh điền khuyết](http://localhost:8501/?view=imputation) · [Theo dõi worker](http://localhost:8501/?view=pipeline)
+
 [Hướng dẫn vận hành WaterScope](docs/van_hanh_waterscope.md) · [Chọn khoảng thời gian](http://localhost:8501/) · [Cảnh báo](http://localhost:8501/?view=alerts) · [Quản trị](http://localhost:8501/?view=admin)
 
 Hệ thống Big Data giám sát chất lượng nước từ **dữ liệu cảm biến liên tục (15 phút) của USGS**:

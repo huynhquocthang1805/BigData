@@ -28,7 +28,8 @@ def show_admin():
     with st.form("tune"):
         st.subheader("Điền khuyết và cảnh báo")
         names = {"default": "Theo Docker", "locf": "Giá trị cuối", "ewm": "Trung bình mũ",
-                 "rolling_median": "Trung vị trượt", "annual": "Trung vị tháng có trọng số theo năm"}
+                 "rolling_median": "Trung vị trượt", "annual": "Trung vị tháng có trọng số theo năm",
+                 "gan": "GAN có điều kiện", "gain": "GAIN", "pgain": "PGAIN · Pearson"}
         imputer = st.selectbox("Phương pháp điền khuyết", list(names), index=list(names).index(cfg.imputer),
                                format_func=names.get)
         window = st.slider("Cửa sổ trung vị hoặc span EWM (mốc 15 phút)", 2, 96, cfg.window)
@@ -38,6 +39,11 @@ def show_admin():
         st.subheader("Huấn luyện Ridge theo trạm")
         alpha = st.number_input("Alpha (mức phạt L2)", .001, 1000., cfg.ridge_alpha, .1, format="%.3f")
         st.caption("Alpha áp dụng cho lần huấn luyện tiếp theo ở trang Mô hình. Hệ số Ridge đang phục vụ được giữ nguyên.")
+        st.subheader("Huấn luyện GAN, GAIN và PGAIN")
+        steps = st.slider("Số bước cập nhật", 50, 1000, cfg.gan_steps, 50)
+        lr = st.number_input("Learning rate", .0001, .01, cfg.gan_lr, .0001, format="%.4f")
+        k = st.slider("Số thông số liên quan tối đa cho PGAIN", 1, 4, cfg.pearson_k)
+        st.caption("Thay đổi này áp dụng cho lần huấn luyện tiếp theo. Để phục vụ, chọn mô hình đã được huấn luyện trên toàn bộ danh mục.")
         if st.form_submit_button("Lưu cấu hình", type="primary"):
             from batch.annual_features import OUTPUT
             if imputer == "annual" and not OUTPUT.is_file():
@@ -46,6 +52,19 @@ def show_admin():
             if not admin_auth.valid(st.session_state.get("admin_session")):
                 st.error("Vui lòng đăng nhập lại.")
                 return
+            if imputer in ("gan", "gain", "pgain"):
+                from wq.io import core_station_ids
+                from wq.config import get_settings
+                from wq.models.registry import load_imputer
+                path = tuning.trained_path(imputer)
+                if not path.is_file():
+                    st.error(f"Chưa có {path.name}. Hãy huấn luyện từ terminal trước khi chọn.")
+                    return
+                fitted = load_imputer(str(path))
+                missing = set(core_station_ids(get_settings().stations_file)) - set(getattr(fitted, "stations_", {}))
+                if missing or fitted.name != imputer or not fitted.causal:
+                    st.error(f"Tệp mô hình chưa phù hợp. Còn thiếu {len(missing)} trạm trong danh mục.")
+                    return
             tuning.save(tuning.Tuning(imputer=imputer, window=window, year_decay=decay,
-                                      rise_factor=factor, ridge_alpha=alpha))
+                                      rise_factor=factor, ridge_alpha=alpha, gan_steps=steps, gan_lr=lr, pearson_k=k))
             st.success("Đã lưu cấu hình.")

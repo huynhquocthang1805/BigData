@@ -155,13 +155,15 @@ def _get_model(kind: str, spec: str):
     return _MODEL_CACHE[key]
 
 
-def make_impute_fn(spec: str, write_from: pd.Timestamp, config=None):
+def make_impute_fn(spec: str, write_from: pd.Timestamp, config=None, broadcast_model=None):
     def impute(pdf: pd.DataFrame) -> pd.DataFrame:
         from wq.timeseries import missing_mask, regularize
         pdf = pdf.assign(ts=_utc(pdf["ts"]))
         reg = regularize(pdf)          # thêm các mốc 15 phút bị mất hẳn (trạm không gửi)
         before = missing_mask(reg)
-        if config and config.imputer != "default":
+        if broadcast_model is not None:
+            imputer = broadcast_model.value
+        elif config and config.imputer != "default":
             from wq.tuning import configured_imputer
             imputer = configured_imputer(spec, config)
         else:
@@ -248,6 +250,25 @@ class ServingSink:
     def __init__(self, s: Settings, enable_ml: bool):
         self.s = s
         self.enable_ml = enable_ml
+        self._distributed = None
+        self._revision = None
+
+    def distributed_imputer(self, spark, config):
+        from wq import tuning
+        from wq.models.adversarial import METHODS
+        method = config.imputer if config and config.imputer != "default" else self.s.imputer
+        revision = None
+        if method in METHODS:
+            revision = (method, tuning.trained_path(method).stat().st_mtime_ns)
+        if revision != self._revision:
+            if self._distributed is not None:
+                self._distributed.destroy()
+            self._distributed = None
+            if revision is not None:
+                model = tuning.configured_imputer(self.s.imputer, config or tuning.Tuning())
+                self._distributed = spark.sparkContext.broadcast(model)
+            self._revision = revision
+        return self._distributed
 
     def __call__(self, batch_df: DataFrame, batch_id: int) -> None:
         t0 = time.perf_counter()
@@ -307,8 +328,9 @@ class ServingSink:
                  f"AND ts <= '{max_ts.isoformat()}') AS h")
         hist = spark.read.jdbc(s.jdbc_url, table, predicates=predicates, properties=s.jdbc_properties)
 
+        shared = self.distributed_imputer(spark, config)
         imputed = (hist.groupBy("station_id")
-                   .applyInPandas(make_impute_fn(s.imputer, write_from, config), schema=IMPUTED_SCHEMA)
+                   .applyInPandas(make_impute_fn(s.imputer, write_from, config, shared), schema=IMPUTED_SCHEMA)
                    .persist())
         write_pg(imputed.where("is_new"), s, "measurements_imputed", IMPUTED_COLUMNS,
                  ["station_id", "ts"], ["ts"])

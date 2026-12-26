@@ -89,6 +89,8 @@ Mỗi lần tạo project độc lập, dùng cổng loopback 18000 và 18501, K
 
 ## Mở rộng sang máy vật lý khác
 
+Xem [Hướng dẫn chạy từng bước trên máy A và B](gan_va_cum_spark.md) cho kịch bản 10 trạm và cách kiểm tra số tác vụ hoàn tất tại worker từ xa. Phần dưới là cách gọi Compose thủ công cho 235 trạm. Trước khi chạy, tạo data/worker-profiles trên máy worker, rồi sao chép hai bảng thống kê Parquet cần dùng vào đó.
+
 Cấu hình mẫu dành cho các Docker Engine Linux trên mạng riêng có sẵn Docker Swarm và mạng overlay attachable tên waterscope-private. Các máy phải có cùng phiên bản mã, địa chỉ phân giải được giữa các container, kết nối driver hai chiều và HDFS dùng chung. Tạo mạng trên manager nếu chưa có bằng `docker network create --driver overlay --attachable waterscope-private`. Chỉ gắn các máy thuộc cùng cụm được tin cậy.
 
 Trên máy điều phối, chạy từ thư mục dự án.

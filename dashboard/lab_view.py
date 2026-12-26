@@ -47,9 +47,9 @@ def show_vietnam():
         st.error(f"Kiểm tra cột dữ liệu, đơn vị và mốc chia tập. {error}")
 
 
-def show_lab(station_labels, selected_station=None):
+def show_lab(station_labels, selected_station=None, lake=None):
     recorded, forecast, training, vietnam, yearly = st.tabs(
-        ["Điền khuyết 235 trạm", "Benchmark dự báo", "Huấn luyện theo trạm", "Trạm Việt Nam", "Theo năm"])
+        ["So sánh điền khuyết", "Benchmark dự báo", "Huấn luyện theo trạm", "Trạm Việt Nam", "Theo năm"])
     with yearly:
         from wq.hydrology import annual
         stats = annual()
@@ -78,9 +78,10 @@ def show_lab(station_labels, selected_station=None):
     with vietnam:
         show_vietnam()
     with recorded, st.container(border=True, key="card_imputation_lab"):
-        st.subheader("Benchmark điền khuyết trên 235 trạm")
-        paths = [p for p in (Path("data/report/imputation-test.csv"), Path("data/report/imputation-valid.csv"))
-                 if p.is_file()]
+        st.subheader("Kết quả điền khuyết đã đo")
+        paths = sorted(Path("data/report").glob("imputation-*.csv"))
+        paths = [p for p in paths if {"method", "variable", "missing_type", "missing_rate", "causal", "rmse",
+                                      "mae", "seed", "n_masked", "n_scored"} <= set(pd.read_csv(p, nrows=0))]
         if paths:
             path = st.selectbox("Tập kết quả điền khuyết", paths, format_func=lambda p: p.stem)
             scores = pd.read_csv(path)
@@ -114,9 +115,9 @@ def show_lab(station_labels, selected_station=None):
                              "coverage_pct": st.column_config.NumberColumn("Độ phủ (%)", format="%.2f"),
                              "seeds": "Số seed",
                          })
-            st.download_button("Tải CSV benchmark 235 trạm", path.read_bytes(), path.name, "text/csv")
+            st.download_button("Tải CSV benchmark điền khuyết", path.read_bytes(), path.name, "text/csv")
         else:
-            st.info("Chưa có CSV benchmark 235 trạm.")
+            st.info("Chưa có CSV benchmark. Mở trang Điền khuyết để thử trực tiếp trên một trạm.")
 
     with forecast, st.container(border=True, key="card_forecast_lab"):
         st.subheader("Benchmark dự báo theo thông số")
@@ -143,7 +144,7 @@ def show_lab(station_labels, selected_station=None):
 
     with training, st.container(border=True, key="card_training"):
         st.subheader("Thí nghiệm trên dữ liệu Silver")
-        st.caption(f"Nguồn: {get_settings().lake_path}/silver/measurements · Giới hạn một trạm mỗi lần chạy.")
+        st.caption(f"{lake or get_settings().lake_path}/silver/measurements · {len(station_labels)} trạm")
         a, b, c = st.columns([2, 1, 1])
         station_ids = list(station_labels)
         station = a.selectbox("Trạm huấn luyện", station_ids, format_func=station_labels.get,
@@ -151,31 +152,35 @@ def show_lab(station_labels, selected_station=None):
         task = b.selectbox("Bài toán", ["imputation", "forecast"],
                            format_func={"imputation": "Điền khuyết", "forecast": "Dự báo theo thông số"}.get)
         split = c.selectbox("Tập đánh giá", ["valid", "test"])
-        missing_type, missing_rate = "block", 10
-        target = "dissolved_oxygen"
-        if task == "forecast":
-            target = st.selectbox("Thông số huấn luyện", contracts.VARIABLE_NAMES,
-                                  index=contracts.VARIABLE_NAMES.index(target), format_func=contracts.LABELS_VI.get)
         if task == "imputation":
-            d, e = st.columns(2)
-            missing_type = d.selectbox("Kiểu che", ["block", "random"],
-                                       format_func={"block": "Theo đoạn", "random": "Ngẫu nhiên"}.get)
-            missing_rate = e.select_slider("Tỷ lệ che (%)", [5, 10, 20, 30], value=10)
-        st.caption("Huấn luyện trên 2023–2024. Chọn mô hình trên validation và báo cáo sai số trên test.")
+            from dashboard.imputation_view import show_imputation
+            show_imputation(station, split, lake)
+            return
+        from dashboard.station_catalog import station_profile
+        try:
+            windows, channels = station_profile(station, lake)
+        except (ValueError, OSError) as exc:
+            st.warning(f"Không đọc được kỳ huấn luyện của trạm {station}. {exc}")
+            return
+        targets = [c for c in contracts.VARIABLE_NAMES if c in channels or c not in contracts.CORE_VARIABLES]
+        target = st.selectbox("Thông số huấn luyện", targets, format_func=contracts.LABELS_VI.get,
+                              index=targets.index("dissolved_oxygen") if "dissolved_oxygen" in targets else 0)
+        signature = (lake, station, split, task, target)
+        st.caption(f"Huấn luyện từ {windows['train'][0]} đến trước {windows['train'][1]}. "
+                   "Chọn mô hình trên validation và báo cáo sai số trên test.")
         submit = st.button("Huấn luyện và đánh giá", type="primary", disabled=station is None)
         if submit:
             st.session_state.pop("station_experiment", None)
             try:
                 with st.spinner("Đang đọc Silver và đánh giá trên khoảng thời gian đã chọn…"):
-                    scores, preview, artifact = train_station(station, split, task, missing_type, missing_rate / 100, target)
-                st.session_state["station_experiment"] = (station, split, task, scores, preview, artifact)
+                    scores, preview, artifact = train_station(station, split, task, "block", .1, target, lake=lake)
+                st.session_state["station_experiment"] = (signature, scores, preview, artifact)
             except Exception as error:
                 st.error(f"Không chạy được thí nghiệm. Kiểm tra đường dẫn Silver và dữ liệu của trạm. {error}")
-        if "station_experiment" in st.session_state:
-            station, split, task, scores, preview, artifact = st.session_state["station_experiment"]
-            if task == "forecast":
-                target = scores["target"].iloc[0] if "target" in scores else "dissolved_oxygen"
-            title = "Điền khuyết" if task == "imputation" else contracts.LABELS_VI[target]
+        saved = st.session_state.get("station_experiment")
+        if saved and saved[0] == signature:
+            _, scores, preview, artifact = saved
+            title = contracts.LABELS_VI[target]
             st.markdown(f"**{station} · {split} · {title}**")
             st.dataframe(scores, hide_index=True, width="stretch")
             if preview is not None:
@@ -188,7 +193,7 @@ def show_lab(station_labels, selected_station=None):
             metrics, models = st.columns(2)
             metrics.download_button("Tải CSV thí nghiệm", scores.to_csv(index=False), f"{station}-{task}-{split}.csv",
                                     "text/csv")
-            model_name = "kalman" if task == "imputation" else "ridge"
+            model_name = "ridge"
             suffix = f"-{target}" if task == "forecast" and target != "dissolved_oxygen" else ""
             models.download_button(f"Tải mô hình {model_name}", artifact, f"{station}-{model_name}{suffix}.joblib",
                                    "application/octet-stream")
