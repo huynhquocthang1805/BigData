@@ -1,0 +1,33 @@
+# Overlay for docker-compose.yml. Keep the historical replay and its event-time watermark separate.
+services:
+  api:
+    environment:
+      WQ_TOPIC_RAW: wq.sensor.live
+  postgres:
+    volumes:
+      - pgdata-live:/var/lib/postgresql/data
+  kafka-init:
+    environment:
+      WQ_TOPIC_RAW: wq.sensor.live
+  data-init:
+    profiles: [historical]
+  producer:
+    command: ["python", "-m", "ingestion.live_usgs", "--delay-minutes", "${WQ_DELAY_MINUTES:-45}"]
+    environment:
+      WQ_TOPIC_RAW: wq.sensor.live
+      USGS_API_KEY: ${USGS_API_KEY:-}
+    depends_on: !override
+      kafka-init:
+        condition: service_completed_successfully
+    restart: on-failure
+  stream-processor:
+    environment:
+      WQ_TOPIC_RAW: wq.sensor.live
+      WQ_CHECKPOINT_PATH: ${WQ_CHECKPOINT_PATH:-/app/data/checkpoints}/live
+      WQ_LAKE_PATH: ${WQ_LAKE_PATH:-/app/data/lake}/live
+      WQ_MAX_OFFSETS_PER_TRIGGER: "5000"
+  dashboard:
+    environment:
+      WQ_TOPIC_RAW: wq.sensor.live
+volumes:
+  pgdata-live:

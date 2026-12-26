@@ -1,0 +1,17 @@
+# Use only with a fresh, separate project and the single-host overlay.
+services:
+  kafka:
+    ports: !reset []
+  postgres:
+    ports: !reset []
+  stream-processor:
+    ports: !reset []
+  api:
+    ports: !override ["127.0.0.1:18000:8000"]
+  dashboard:
+    ports: !override ["127.0.0.1:18501:8501"]
+  data-init:
+    environment:
+      WQ_SKIP_DOWNLOAD: "1"
+  producer:
+    command: ["python", "-m", "ingestion.replay_producer", "--split", "test", "--rate", "500", "--limit", "1200"]

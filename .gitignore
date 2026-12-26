@@ -11,6 +11,8 @@ venv/
 data/*
 !data/sample/
 !data/.gitkeep
+data/private/
+data/tuning.json
 models/*
 !models/.gitkeep
 !models/*.md

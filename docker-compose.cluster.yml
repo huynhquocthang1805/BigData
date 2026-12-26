@@ -1,0 +1,10 @@
+# Controller host. Use with docker-compose.yml and .env.bigdata (HDFS).
+networks:
+  default:
+    external: true
+    name: ${WQ_CLUSTER_NETWORK:-waterscope-private}
+services:
+  stream-processor:
+    environment:
+      WQ_CORES_MAX: "${WQ_STREAM_CORES:-6}"
+      WQ_SHUFFLE_PARTITIONS: "${WQ_CLUSTER_PARTITIONS:-12}"

@@ -84,21 +84,17 @@ services:
       retries: 12
 
   kafka-init:  # tạo topic với 6 partition (song song hóa đọc trong Spark)
-    image: apache/kafka:4.3.2
+    <<: *wq-app
     depends_on:
       kafka:
-        condition: service_healthy
-    entrypoint: ["/bin/bash", "-c"]
-    command:
-      - >-
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
-        --topic wq.sensor.raw --partitions 6 --replication-factor 1 --config retention.ms=604800000 &&
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic wq.sensor.raw
+        condition: service_started
+    command: ["python", "-m", "ingestion.init_topic"]
     restart: "no"
 
   # ---------------------------------------------------------------- PostgreSQL (serving DB)
   postgres:
     image: postgres:16.15
+    restart: unless-stopped
     environment:
       POSTGRES_DB: wq
       POSTGRES_USER: wq
@@ -110,7 +106,9 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./deploy/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U wq -d wq"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U wq -d wq"]
+      start_interval: 1s
+      start_period: 15s
       interval: 5s
       timeout: 5s
       retries: 20
@@ -198,6 +196,9 @@ services:
       - bash
       - -c
       - >-
+        if [ "$${WQ_REUSE_SILVER:-1}" = "1" ] && [ -f "$$WQ_LAKE_PATH/silver/measurements/_SUCCESS" ]
+        && compgen -G "$$WQ_LAKE_PATH/silver/measurements/station_id=*/*.parquet" >/dev/null;
+        then echo "Silver ready"; exit 0; fi;
         if [ "$${WQ_SKIP_DOWNLOAD:-0}" = "1" ]; then echo "WQ_SKIP_DOWNLOAD=1: dùng dữ liệu đã có trong landing zone";
         else python -m ingestion.download_usgs --quiet; fi &&
         python -m batch.ingest_hdfs &&
@@ -207,6 +208,7 @@ services:
       WQ_ETL_MASTER: ${WQ_ETL_MASTER:-local[2]}
       # 1 = bỏ bước tải (bộ 235 trạm tải mất ~4 giờ khi chưa có API key) và dùng phần đã tải sẵn
       WQ_SKIP_DOWNLOAD: ${WQ_SKIP_DOWNLOAD:-0}
+      WQ_REUSE_SILVER: ${WQ_REUSE_SILVER:-1}
       WQ_DRIVER_MEMORY: 2g
     depends_on:
       namenode:              # chỉ khi bật profile hdfs: chờ HDFS sẵn sàng nhận ghi
@@ -251,6 +253,7 @@ services:
   producer:
     <<: *wq-app
     command: ["python", "-m", "ingestion.replay_producer", "--split", "test",
+              "--chunk-days", "${WQ_REPLAY_CHUNK_DAYS:-0}",
               "--speedup", "${REPLAY_SPEEDUP:-3600}", "--late-fraction", "0.01", "--duplicate-fraction", "0.005"]
     depends_on:
       kafka-init:
@@ -266,6 +269,7 @@ services:
       - "8000:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      start_interval: 1s
       interval: 5s
       timeout: 5s
       start_period: 15s
@@ -282,10 +286,12 @@ services:
     environment:
       <<: *wq-env
       WQ_API_URL: http://api:8000
+      STREAMLIT_SERVER_FILE_WATCHER_TYPE: none
     ports:
       - "8501:8501"
     depends_on:
-      - api
+      api:
+        condition: service_started
     restart: unless-stopped
 
   # ---------------------------------------------------------------- Công cụ tùy chọn: docker compose --profile tools up -d

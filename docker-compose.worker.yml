@@ -1,0 +1,25 @@
+# Extra executor host. Attach only to the dedicated internal overlay of this project.
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: wq-bigdata:latest
+    hostname: ${WQ_NODE_NAME:?Set a unique worker hostname}
+    command: ["spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077",
+              "--host", "${WQ_NODE_NAME}", "--cores", "${SPARK_WORKER_CORES:-2}",
+              "--memory", "${SPARK_WORKER_MEMORY:-2g}", "--webui-port", "8081"]
+    environment:
+      SPARK_DAEMON_MEMORY: 512m
+      TZ: UTC
+    volumes:
+      - ./data/annual_features.parquet:/app/data/annual_features.parquet:ro
+      - ./data/live_profile_2023_2025.parquet:/app/data/live_profile_2023_2025.parquet:ro
+    networks:
+      default:
+        aliases: ["${WQ_NODE_NAME}"]
+    restart: unless-stopped
+networks:
+  default:
+    external: true
+    name: ${WQ_CLUSTER_NETWORK:-waterscope-private}

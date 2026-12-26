@@ -18,17 +18,17 @@ FEATURES = ["persistence", "lag_1h", "lag_3h", "lag_24h", "seasonal_naive"]
 def _forecast_rows(frame: pd.DataFrame, horizon: int, target: str = "dissolved_oxygen") -> pd.DataFrame:
     series = frame.set_index("ts")[target].sort_index().asfreq(f"{contracts.FREQ_MINUTES}min")
     # Each feature is available no later than the forecast issue time.
-    filled = series.ffill(limit=8)
-    rows = pd.DataFrame({
-        "persistence": filled,
-        "lag_1h": filled.shift(4),
-        "lag_3h": filled.shift(12),
-        "lag_24h": filled.shift(contracts.STEPS_PER_DAY),
-        "seasonal_naive": series.shift(contracts.STEPS_PER_DAY - horizon),
-        "observed": series.shift(-horizon),
-    })
-    rows["seasonal_naive"] = rows["seasonal_naive"].fillna(rows["persistence"])
+    rows = training_features(series, horizon)
+    rows["observed"] = series.shift(-horizon)
     return rows.dropna()
+
+
+def training_features(series: pd.Series, horizon: int) -> pd.DataFrame:
+    """Causal features for offline evaluation and inference on raw local histories."""
+    rows = history_features(series.ffill(limit=8), horizon)
+    seasonal = series.shift(contracts.STEPS_PER_DAY - horizon)
+    rows["seasonal_naive"] = seasonal.fillna(rows["persistence"])
+    return rows
 
 
 def history_features(history: pd.Series, horizon: int) -> pd.DataFrame:
@@ -50,7 +50,8 @@ def fit_station_ridges(train: pd.DataFrame) -> dict:
     return models
 
 
-def evaluate_forecast(train: pd.DataFrame, evaluation: pd.DataFrame, *, target: str = "dissolved_oxygen", include_preview: bool = False
+def evaluate_forecast(train: pd.DataFrame, evaluation: pd.DataFrame, *, target: str = "dissolved_oxygen",
+                      include_preview: bool = False, alpha: float = 1.
                       ) -> tuple[pd.DataFrame, pd.DataFrame | None, dict]:
     scores, previews, estimators = [], [], {}
     for horizon in contracts.FORECAST_HORIZONS_STEPS:
@@ -58,7 +59,7 @@ def evaluate_forecast(train: pd.DataFrame, evaluation: pd.DataFrame, *, target: 
         if len(fit_rows) < 48 or eval_rows.empty:
             continue
         minutes = horizon * contracts.FREQ_MINUTES
-        model = make_pipeline(StandardScaler(), Ridge())
+        model = make_pipeline(StandardScaler(), Ridge(alpha=alpha))
         started = perf_counter()
         model.fit(fit_rows[FEATURES], fit_rows["observed"])
         fit_s = perf_counter() - started

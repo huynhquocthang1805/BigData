@@ -1,16 +1,18 @@
 """Nạp mô hình theo tên built-in hoặc đường dẫn file .joblib (điểm tích hợp với TV3/TV4)."""
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 
 import joblib
 
 from wq.models.base import BaseForecaster, BaseImputer
-from wq.models.baselines import (LinearInterpolationImputer, LOCFImputer, PersistenceForecaster,
-                                 SeasonalNaiveForecaster)
+from wq.models.baselines import (AnnualImputer, LinearInterpolationImputer, LOCFImputer, PersistenceForecaster,
+                                 SeasonalNaiveForecaster, WindowImputer)
 from wq.models.forecasters_tv4 import RidgeForecaster
 
-BUILTIN_IMPUTERS = {"locf": LOCFImputer, "linear": LinearInterpolationImputer}
+BUILTIN_IMPUTERS = {"locf": LOCFImputer, "linear": LinearInterpolationImputer, "annual": AnnualImputer,
+                    "rolling_median": WindowImputer, "ewm": partial(WindowImputer, "ewm")}
 BUILTIN_FORECASTERS = {"persistence": PersistenceForecaster, "seasonal_naive": SeasonalNaiveForecaster,
                        "ridge": RidgeForecaster.from_csv}
 

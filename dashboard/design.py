@@ -21,6 +21,8 @@ PAGES = {
     "Cảnh báo": ("bell", "Cảnh báo chất lượng nước"),
     "Pipeline": ("server", "Hiệu năng pipeline"),
     "Mô hình": ("flask", "Phòng thí nghiệm mô hình"),
+    "Kiểm chứng": ("chart-line", "Kiểm chứng pH, COD và WQI"),
+    "Quản trị": ("adjustments-horizontal", "Quản trị mô hình"),
 }
 
 

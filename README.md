@@ -1,11 +1,29 @@
 # Water Quality Monitoring, Imputation & Prediction — Big Data Pipeline
 
+[Hướng dẫn vận hành WaterScope](docs/van_hanh_waterscope.md) · [Chọn khoảng thời gian](http://localhost:8501/) · [Cảnh báo](http://localhost:8501/?view=alerts) · [Quản trị](http://localhost:8501/?view=admin)
+
 Hệ thống Big Data giám sát chất lượng nước từ **dữ liệu cảm biến liên tục (15 phút) của USGS**:
 thu thập → xử lý batch & streaming bằng **Apache Spark** → truyền dữ liệu thời gian thực qua **Apache Kafka**
 → **điền khuyết** (imputation) và **dự báo** (prediction) online → phục vụ qua **FastAPI** + **Streamlit dashboard**,
 triển khai bằng **Docker Compose**.
 
 > Bài tập lớn môn Big Data — nhóm 4 thành viên. Tài liệu chi tiết nằm trong [`docs/`](docs/).
+
+## Bài nộp dự báo pH, COD và WQI
+
+[Báo cáo thực nghiệm](output/pdf/du_bao_chat_luong_nuoc.pdf) · [Dashboard kiểm chứng trên máy chạy Docker](http://localhost:8501/?view=test)
+
+| Chỉ số | Kỳ dự báo | Mô hình có RMSE test thấp nhất | MAE | RMSE | R² | Mẫu test |
+|---|---|---|---:|---:|---:|---:|
+| pH | 1 giờ | Random Forest | 0,0325 | 0,0561 | 0,9908 | 866.220 |
+| COD | 3 tháng | GRU | 0,3389 mg/L | 0,4996 mg/L | 0,3209 | 682 |
+| WQI | 1 ngày | Random Forest | 2,6102 điểm | 4,6842 điểm | 0,7139 | 37.553 |
+
+pH và WQI dùng Silver của 235 trạm USGS, gồm 24.725.760 dòng. Trong kỳ test tháng 7–12/2025, có 226 trạm đủ lịch sử để chấm pH và 229 trạm đủ lịch sử để chấm WQI. Persistence đạt MAE thấp nhất cho pH (0,0310) và WQI (2,0158 điểm). COD lấy từ `monthly_ocean.csv`. Kỳ dự báo ba tháng có 682 cặp đủ lịch sử để chấm năm 2022, mỗi trạm biển đóng góp một cặp. [Phân tích các chỉ số](docs/report/ch5_du_bao_ba_chi_so.md) · [Bảng điểm đủ 9 tổ hợp](docs/report/three_targets/scores.csv)
+
+Mã chuẩn bị dữ liệu nằm ở `batch/forecast_targets.py` và thí nghiệm nằm ở `benchmarks/three_targets.py`. Bản cập nhật này không kèm notebook, video và tệp kết quả chi tiết. Trang Kiểm chứng cần hai tệp predictions.parquet và wqi_daily.csv.gz trong docs/report/three_targets.
+
+Để xem kết quả đã lưu, chạy `docker compose up -d dashboard` và mở mục **Kiểm chứng**. Chọn chỉ số, trạm và mô hình để xem sai số tại trạm. Thẻ **WQI giữa các trạm** có bản đồ theo ngày và biểu đồ so sánh trong khoảng ngày đã chọn. Thí nghiệm DO trên 235 trạm được trình bày riêng ở phần dưới.
 
 ## Kiến trúc
 
@@ -21,6 +39,11 @@ flowchart LR
     SS -->|hourly_agg window 1h| PG
     ML -.->|nạp model .joblib| SS
     PG --> API[FastAPI :8000] --> DASH[Streamlit :8501]
+    SILVER -->|pH giờ và WQI ngày| OFF[Benchmark ba mô hình]
+    OCEAN[CSV quan trắc COD biển] -->|COD theo tháng| OFF
+    OFF --> ART[Kết quả từng mẫu và từng trạm]
+    ART --> DASH
+    ART --> PDF[Báo cáo chỉ số]
 ```
 
 Chi tiết thiết kế, lý do chọn công nghệ, sơ đồ triển khai: [`docs/architecture.md`](docs/architecture.md).
@@ -74,6 +97,52 @@ docker compose --env-file .env.bigdata run --rm --no-deps data-init python -m be
 ```
 
 ![WaterScope giám sát trạm Connecticut River tại Thompsonville](docs/images/dashboard_monitoring.png)
+
+## Nhận dữ liệu mới của 235 trạm và đo tải web
+
+Bản mặc định phát lại Silver trong giai đoạn test. Với 235 trạm, `WQ_REPLAY_CHUNK_DAYS=7` giới hạn mỗi lượt đọc Silver vào RAM ở 7 ngày. Muốn chuyển sang quan trắc mới của USGS, chạy từ thư mục dự án sau khi đã build image. Hai chế độ dùng chung cổng web. Tệp bổ sung dùng cú pháp `!override` của Docker Compose, đã kiểm tra trên Compose 5.2.0. Sau khi sửa giao diện, chạy `docker compose restart dashboard` vì chế độ Docker đã tắt quét thay đổi file để giảm thời gian mở phiên.
+
+```powershell
+docker compose --env-file .env.bigdata -f docker-compose.yml -f docker-compose.live.yml up -d --wait
+docker compose --env-file .env.bigdata -f docker-compose.yml -f docker-compose.live.yml logs -f --tail 20 producer stream-processor
+```
+
+Mở [Giám sát](http://localhost:8501/) để xem thời điểm đo của từng trạm. Trong **Pipeline**, đối chiếu thời điểm quan trắc với thời điểm Spark ghi số đo và độ trễ xử lý. API [metrics](http://localhost:8000/pipeline/metrics?limit=5) trả về số dòng và thời điểm từng đợt. Độ trễ p95 tính từ khi producer gửi đến lúc ghi PostgreSQL, chưa tính thời gian chuyển từ cảm biến đến USGS hoặc thời gian dựng biểu đồ. Khi mới bật, cần chờ danh mục trạm và đợt ghi đầu tiên. Ridge cần tối thiểu 97 mốc 15 phút và đủ đặc trưng đầu vào.
+
+* [Producer](ingestion/live_usgs.py) đọc [USGS Continuous](https://api.waterdata.usgs.gov/ogcapi/v1/collections/continuous) theo nhóm 20 trạm với tối đa 4 yêu cầu song song. Lần đầu lấy một giờ. Mỗi 15 phút lấy thêm các khoảng đã khép lại, mặc định chờ 45 phút để trạm gửi số liệu. Có thể đặt `WQ_DELAY_MINUTES` và `USGS_API_KEY` trong môi trường trước khi chạy.
+* Sau khi Kafka xác nhận, producer lưu mốc đọc tại `data/live_usgs.json`. Khi chạy lại, nó tiếp tục theo từng đoạn tối đa một giờ. Mỗi lần đọc lại một giờ trước mốc để thu bù trạm chưa gửi. Một ô đã gửi giữ nguyên khi USGS sửa số liệu hoặc bổ sung cảm biến sau đó. Số trạm có quan trắc phụ thuộc từng kỳ. Đơn vị và lưới thời gian theo [hợp đồng dữ liệu](docs/data_contract.md).
+* Chế độ mới dùng topic `wq.sensor.live`, volume `pgdata-live`, checkpoint `/wq/checkpoints/live` và Parquet `/wq/lake/live/stream/measurements`. Các tab thí nghiệm tiếp tục đọc Silver lịch sử và kết quả đã lưu. Nếu đặt lại kho dữ liệu cần quản lý cả mốc đọc, topic và checkpoint tương ứng.
+
+Để trở lại web với dữ liệu lịch sử đã lưu, dừng chế độ thu mới rồi khởi động dịch vụ web của bản demo. Giữ nguyên các volume.
+
+```powershell
+docker compose --env-file .env.bigdata -f docker-compose.yml -f docker-compose.live.yml stop
+docker compose --env-file .env.bigdata up -d --wait dashboard namenode datanode-1 datanode-2
+```
+
+Đo đồng thời 20 phiên Streamlit bằng Python trên máy có Streamlit và Tornado. Lệnh mở các WebSocket riêng, yêu cầu biểu đồ, đợi một chu kỳ tự làm mới và báo p50/p95, lỗi cho từng lượt. Thời gian tính đến khi nhận xong kết quả từ máy chủ, chưa gồm trình duyệt vẽ hình hay đường truyền Internet.
+
+```powershell
+python -m benchmarks.bench_dashboard --users 20
+```
+
+## Ước tính tại trạm Việt Nam
+
+Vào **Mô hình → Trạm Việt Nam**, tải CSV tối đa 10 MB, chọn trạm và hai ngày chia tập. File cần `station_id`, `ts` và một cột số liệu theo đúng đơn vị. Ví dụ minh họa định dạng cho DO (mg/L) và pH:
+
+```csv
+station_id,ts,dissolved_oxygen,ph
+VN01,2025-01-01 07:00,6.2,7.1
+VN01,2025-01-01 07:15,6.3,7.2
+```
+
+Thời gian không có múi giờ được hiểu theo giờ Việt Nam. Mỗi trạm chỉ có một dòng cho mỗi mốc 15 phút. Các cột khác được hỗ trợ gồm `water_temp` (°C), `specific_conductance` (µS/cm ở 25°C) và `turbidity` (FNU). Cần đủ lịch sử cho cả ba tập, nên bao phủ các mùa mưa và khô. Dữ liệu lấy mẫu theo tháng cần bài toán riêng.
+
+```powershell
+python -m batch.forecast_vn --input data/vn.csv --target dissolved_oxygen --valid-from 2025-01-01 --test-from 2025-07-01
+```
+
+Điều chỉnh mốc theo dữ liệu thực. Trước ngày validation là train, từ validation đến trước test là validation, phần còn lại là test. Mỗi trạm và mỗi kỳ 1, 3, 6 và 24 giờ chọn mô hình có RMSE validation thấp nhất trong Ridge, Persistence và Seasonal Naive. File `data/report/vn_forecast.csv` ghi sai số test, số mẫu, thời điểm và giá trị dự báo từ quan trắc cuối. Ô dự báo trống khi thiếu đặc trưng. Kết quả chỉ đánh giá từng cảm biến tại trạm đã huấn luyện. Cần dữ liệu đối chứng của địa phương để kết luận về độ chính xác, đặc biệt khi chuyển sang lưu vực khác.
 
 ## Kết quả nổi bật (máy thử 4 vCPU — xem [`benchmarks/README.md`](benchmarks/README.md))
 

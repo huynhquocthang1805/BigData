@@ -27,6 +27,40 @@ def test_sensor_forecast_uses_last_measurement_of_selected_channel(monkeypatch):
     assert exc.value.status_code == 400
 
 
+def test_ridge_warmup_only_falls_back_in_auto_mode(monkeypatch):
+    from dataclasses import replace
+    from wq.models import registry
+    from wq.models.forecasters_tv4 import RidgeForecaster
+
+    load = registry.load_forecaster
+    monkeypatch.setattr(registry, "load_forecaster", lambda name: RidgeForecaster() if name == "ridge" else load(name))
+    monkeypatch.setattr(main, "settings", replace(main.settings, forecaster="ridge", imputer="locf"))
+    ts = pd.date_range("2025-07-01", periods=58, freq="15min", tz="UTC")
+    rows = [{"station_id": "S1", "ts": t, "dissolved_oxygen": 7.5 if i < 57 else None}
+            for i, t in enumerate(ts)]
+    monkeypatch.setattr(main, "q", lambda *_: rows)
+    auto = main.forecast_on_demand("S1", history_hours=48)
+    assert auto["forecaster"] == "persistence" and auto["history_points"] == 57
+    assert "97" in auto["fallback_reason"]
+    assert len(auto["predictions"]) == 4
+    assert all(p["model"] == "persistence" and p["issued_at"] == ts[56] for p in auto["predictions"])
+    strict = main.forecast_on_demand("S1", model="ridge", history_hours=48)
+    assert strict["forecaster"] == "ridge" and strict["predictions"] == []
+
+
+def test_auto_returns_to_ridge_with_full_day(monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setattr(main, "settings", replace(main.settings, forecaster="ridge", imputer="locf"))
+    station = "USGS-01184000"
+    ts = pd.date_range("2025-07-01", periods=97, freq="15min", tz="UTC")
+    rows = [{"station_id": station, "ts": t, "dissolved_oxygen": 7.5} for t in ts]
+    monkeypatch.setattr(main, "q", lambda *_: rows)
+    auto = main.forecast_on_demand(station, history_hours=48)
+    assert auto["forecaster"] == "ridge" and auto["fallback_reason"] is None
+    assert len(auto["predictions"]) == 4
+
+
 def test_lab_evaluates_selected_channel_independently_from_do():
     ts = pd.date_range("2024-01-01", periods=768, freq="15min", tz="UTC")
     df = pd.DataFrame({"ts": ts, "ph": 7.25, "dissolved_oxygen": float("nan")})

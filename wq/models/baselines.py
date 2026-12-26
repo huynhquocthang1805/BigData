@@ -39,6 +39,58 @@ class LOCFImputer(BaseImputer):
         return out
 
 
+class WindowImputer(BaseImputer):
+    """Causal station-local baselines. Never extrapolate past the configured gap."""
+    causal = True
+
+    def __init__(self, method="rolling_median", window=12):
+        if method not in ("rolling_median", "ewm") or window < 2:
+            raise ValueError("Invalid window imputer")
+        self.name = method
+        self.window = window
+
+    def transform(self, df):
+        out = df.copy()
+        cols = [v for v in self.variables if v in out]
+        for _, group in out.groupby("station_id", sort=False):
+            values = group.sort_values("ts")[cols]
+            rolling = values.rolling(self.window, min_periods=1)
+            if self.name == "ewm":
+                estimate = values.ewm(span=self.window, adjust=False).mean().where(rolling.count() > 0)
+            else:
+                estimate = rolling.median()
+            out.loc[values.index, cols] = values.fillna(estimate)
+        return out
+
+
+class AnnualImputer(BaseImputer):
+    """Blend monthly station medians from completed years, then fall back to past readings."""
+    causal = True
+    name = "annual"
+
+    def __init__(self, decay=.8):
+        self.decay = decay
+
+    def transform(self, df):
+        from wq.hydrology import annual
+        stats = annual()
+        if stats.empty:
+            raise ValueError("Chạy python -m batch.annual_features trước khi chọn mô hình theo năm.")
+        out = df.copy()
+        cols = [v for v in self.variables if v in out]
+        for (station, year), group in out.groupby(["station_id", out.ts.dt.year]):
+            past = stats[(stats.station_id == station) & (stats.year < year)]
+            if past.empty:
+                continue
+            weights = self.decay ** (year - 1 - past.year)
+            for v in cols:
+                medians = past[v + "_median"].where(past[v + "_n"] >= 7 * contracts.STEPS_PER_DAY)
+                total = weights.where(medians.notna()).groupby(past.month).sum()
+                profile = (medians * weights).groupby(past.month).sum() / total
+                out.loc[group.index, v] = group[v].fillna(group.ts.dt.month.map(profile))
+        return LOCFImputer().transform(out)
+
+
 class LinearInterpolationImputer(BaseImputer):
     """Nội suy tuyến tính theo thời gian (NON-causal: dùng cả điểm sau => chỉ dùng offline)."""
 

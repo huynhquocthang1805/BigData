@@ -155,13 +155,17 @@ def _get_model(kind: str, spec: str):
     return _MODEL_CACHE[key]
 
 
-def make_impute_fn(spec: str, write_from: pd.Timestamp):
+def make_impute_fn(spec: str, write_from: pd.Timestamp, config=None):
     def impute(pdf: pd.DataFrame) -> pd.DataFrame:
         from wq.timeseries import missing_mask, regularize
         pdf = pdf.assign(ts=_utc(pdf["ts"]))
         reg = regularize(pdf)          # thêm các mốc 15 phút bị mất hẳn (trạm không gửi)
         before = missing_mask(reg)
-        imputer = _get_model("imputer", spec)
+        if config and config.imputer != "default":
+            from wq.tuning import configured_imputer
+            imputer = configured_imputer(spec, config)
+        else:
+            imputer = _get_model("imputer", spec)
         out = imputer.transform(reg)
         after = missing_mask(out)
         out["imputed_mask"] = (before & ~after).astype("int32")
@@ -184,13 +188,20 @@ def empty_predictions() -> pd.DataFrame:
     return pd.DataFrame({c: pd.Series(dtype=t) for c, t in PRED_DTYPES.items()})
 
 
-def make_forecast_fn(spec: str):
+def make_forecast_fn(spec: str, live: bool = False):
     def forecast(pdf: pd.DataFrame) -> pd.DataFrame:
         pdf = pdf.assign(ts=_utc(pdf["ts"]))
         model = _get_model("forecaster", spec)
-        preds = model.predict(pdf[contracts.MEASUREMENT_COLUMNS])
+        inputs = pdf[contracts.MEASUREMENT_COLUMNS]
+        estimated = 0
+        if live:
+            from wq.live_history import supplement
+            inputs, estimated = supplement(inputs, contracts.FORECAST_TARGETS[0], model.name)
+        preds = model.predict(inputs)
         if preds.empty:
             return empty_predictions()
+        if estimated:
+            preds["model"] = model.name + "_silver"
         preds["horizon_min"] = preds["horizon_min"].astype("int32")
         return preds[PRED_COLUMNS]
     return forecast
@@ -253,6 +264,13 @@ class ServingSink:
         # (b) 1 job ghi: measurements (upsert) + alerts (DO NOTHING nếu đã có), chạy song song trên executor
         _ts_to_micros(batch.select(*MEAS_COLUMNS), ["ts", "producer_ts"]).foreachPartition(
             make_serving_writer(self.s.pg_dsn))
+        from wq import hydrology, tuning
+        from wq.db import connect
+        config = tuning.load()
+        if hydrology.OUTPUT.is_file():
+            with connect(self.s) as conn:
+                hydrology.record(conn, st["stations"], datetime.fromtimestamp(st["min_us"] / 1e6, timezone.utc),
+                                 datetime.fromtimestamp(st["max_us"] / 1e6, timezone.utc), config)
         t_db = time.perf_counter()
         # (c) Độ trễ end-to-end = (thời điểm ghi xong vào PostgreSQL) - (thời điểm producer gửi)
         now_ms = time.time() * 1000.0
@@ -263,7 +281,7 @@ class ServingSink:
         ml_ms = 0.0
         if self.enable_ml:
             t_ml = time.perf_counter()
-            self.run_ml(batch.sparkSession, sorted(st["stations"]), st["min_us"], st["max_us"])
+            self.run_ml(batch.sparkSession, sorted(st["stations"]), st["min_us"], st["max_us"], config)
             ml_ms = (time.perf_counter() - t_ml) * 1000
         batch.unpersist()
 
@@ -273,7 +291,7 @@ class ServingSink:
               f"latency_p50={lat['p50'] or 0:.0f}ms p95={lat['p95'] or 0:.0f}ms "
               f"db={(t_db - t0) * 1000:.0f}ms ml={ml_ms:.0f}ms total={total_ms:.0f}ms")
 
-    def run_ml(self, spark: SparkSession, stations: list[str], min_us: int, max_us: int) -> None:
+    def run_ml(self, spark: SparkSession, stations: list[str], min_us: int, max_us: int, config=None) -> None:
         s = self.s
         min_ts = datetime.fromtimestamp(min_us / 1e6, tz=timezone.utc)
         max_ts = datetime.fromtimestamp(max_us / 1e6, tz=timezone.utc)
@@ -290,12 +308,12 @@ class ServingSink:
         hist = spark.read.jdbc(s.jdbc_url, table, predicates=predicates, properties=s.jdbc_properties)
 
         imputed = (hist.groupBy("station_id")
-                   .applyInPandas(make_impute_fn(s.imputer, write_from), schema=IMPUTED_SCHEMA)
+                   .applyInPandas(make_impute_fn(s.imputer, write_from, config), schema=IMPUTED_SCHEMA)
                    .persist())
         write_pg(imputed.where("is_new"), s, "measurements_imputed", IMPUTED_COLUMNS,
                  ["station_id", "ts"], ["ts"])
         preds = (imputed.drop("imputed_mask", "method", "is_new").groupBy("station_id")
-                 .applyInPandas(make_forecast_fn(s.forecaster), schema=PRED_SCHEMA))
+                 .applyInPandas(make_forecast_fn(s.forecaster, s.topic_raw == "wq.sensor.live"), schema=PRED_SCHEMA))
         write_pg(preds, s, "predictions", PRED_COLUMNS,
                  ["station_id", "target", "issued_at", "horizon_min", "model"], ["issued_at", "target_ts"])
         imputed.unpersist()

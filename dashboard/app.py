@@ -14,17 +14,22 @@ import streamlit as st
 
 from dashboard.design import COLORS, PAGES, brand, chart, hero, icon, metrics, panel_title, station_map, stylesheet, timestamp
 from dashboard.lab_view import show_lab
+from dashboard.target_view import show_targets
+from dashboard.period import period
 from wq.config import get_settings
 
 API = os.getenv("WQ_API_URL", "http://localhost:8000")
 st.set_page_config(page_title="WaterScope · Quan trắc USGS", page_icon="💧", layout="wide")
 st.markdown(stylesheet(), unsafe_allow_html=True)
 brand()
-page = st.sidebar.radio("Điều hướng", list(PAGES), label_visibility="collapsed", key="navigation", width="stretch")
+initial_page = {"test": "Kiểm chứng", "forecast": "Dự báo", "admin": "Quản trị", "alerts": "Cảnh báo",
+                "models": "Mô hình"}.get(st.query_params.get("view"), "Giám sát")
+page = st.sidebar.radio("Điều hướng", list(PAGES), index=list(PAGES).index(initial_page),
+                        label_visibility="collapsed", key="navigation", width="stretch")
 
 
-@st.cache_data(ttl=5, show_spinner=False)
-def api(path, **params):
+@st.cache_data(ttl=5, max_entries=512, show_spinner=False)
+def api(path, revision=None, **params):
     # Compose resolves its own service name inside the network, including on hosts with an HTTP proxy.
     proxies = {"no_proxy": "api"} if urlsplit(API).hostname == "api" else None
     response = requests.get(API + path, params=params, proxies=proxies, timeout=(4, 60))
@@ -49,6 +54,17 @@ def draw(fig, height, unit=None):
                     config={"displaylogo": False, "scrollZoom": False})
 
 
+if page == "Quản trị":
+    from dashboard.admin_view import show_admin
+    hero(page, "Cấu hình mô hình và ngưỡng cảnh báo", "Quản trị")
+    show_admin()
+    st.stop()
+
+if page == "Kiểm chứng":
+    hero(page, "Sai số trên tập test theo thời gian và chất lượng nước giữa các trạm.", "USGS · COD biển")
+    show_targets()
+    st.stop()
+
 if page == "Mô hình":
     catalog = Path(get_settings().stations_file)
     if not catalog.is_file():
@@ -64,20 +80,47 @@ try:
     stations = frame(api("/stations"), "last_ts")
 except requests.RequestException:
     hero(page, "Dịch vụ quan trắc", "API chưa kết nối")
-    st.warning("Chưa kết nối được API quan trắc. Bạn vẫn có thể mở Mô hình để xem benchmark và huấn luyện.")
-    if st.button("Thử kết nối lại"):
+
+    @st.fragment(run_every="10s")
+    def reconnect():
+        st.warning("Đang chờ dịch vụ quan trắc. Hệ thống tự thử lại sau mỗi 10 giây.")
+        if st.button("Thử kết nối lại"):
+            st.rerun()
+        try:
+            api("/meta")
+            api("/stations")
+        except requests.RequestException:
+            return
         st.rerun()
+
+    reconnect()
     st.stop()
 
 info = {v["name"]: v for v in meta["variables"]}
 has_data = stations["last_ts"].notna() if not stations.empty else pd.Series(dtype=bool)
 station_id = None
 auto = st.sidebar.toggle("Tự làm mới mỗi 10 giây", value=True, key="auto_refresh")
+if get_settings().topic_raw == "wq.sensor.live":
+    st.sidebar.caption("Nguồn USGS · Thu thập định kỳ 15 phút · Giờ UTC")
+else:
+    st.sidebar.caption("Dữ liệu lịch sử · Giờ UTC")
 
+window = {}
+flow_only = False
 if page in ("Giám sát", "Dự báo"):
     if stations.empty:
         hero(page, "Mạng lưới quan trắc USGS", "API kết nối", True)
-        st.info("Danh mục trạm đang trống. Hãy kiểm tra bước nạp danh mục trong stream-processor.")
+
+        @st.fragment(run_every="10s" if auto else None)
+        def wait_for_catalog():
+            st.info("Đang chờ Spark nạp danh mục trạm vào PostgreSQL.")
+            try:
+                if api("/stations"):
+                    st.rerun()
+            except requests.RequestException:
+                st.warning("Chưa lấy được danh mục trạm.")
+
+        wait_for_catalog()
         st.stop()
     st.sidebar.markdown(f'<div class="wq-filter-title">{icon("adjustments-horizontal")} Bộ lọc trạm</div>',
                         unsafe_allow_html=True)
@@ -101,30 +144,39 @@ if page in ("Giám sát", "Dự báo"):
                                          format_func=lambda v: info[v]["label"])
         st.session_state["selected_param"] = parameter
     try:
-        default_days = min(30, max(1, int(st.session_state.get("selected_days", st.query_params.get("days", 3)))))
+        default_days = min(90, max(1, int(st.session_state.get("selected_days", st.query_params.get("days", 3)))))
     except ValueError:
         default_days = 3
-    days = st.sidebar.slider("Số ngày dữ liệu", 1, 30, default_days)
-    st.session_state["selected_days"] = days
-    st.sidebar.caption(f"{int(has_data.sum())} / {len(stations)} trạm đã có dữ liệu")
+    window, period_label = period(station.get("first_ts", station.last_ts), station.last_ts, default_days, station_id)
+    if page == "Dự báo" and "end" in window:
+        st.sidebar.caption("Dự báo dùng tối đa 48 giờ lịch sử đến mốc kết thúc. Ngày bắt đầu chỉ lọc biểu đồ.")
+    station_count = st.sidebar.empty()
     page_detail = str(station["name"])
 else:
+    if page == "Cảnh báo" and has_data.any():
+        window, _ = period(pd.to_datetime(stations.first_ts, utc=True).min(), stations.last_ts.max(), 7, "alert")
+        if "days" in window:
+            window = {"start": (stations.last_ts.max() - pd.Timedelta(days=window["days"])).isoformat()}
+        flow_only = st.sidebar.toggle("Chỉ bất thường lưu lượng")
     page_detail = {"Cảnh báo": "Các lần vượt ngưỡng ghi nhận trên toàn mạng lưới.",
                    "Pipeline": "Theo dõi độ trễ và thông lượng các micro-batch của Spark."}[page]
 
 hero(page, page_detail, "API kết nối", True, station_id)
 
 
-def show_monitor(stations, station):
-    raw = frame(api("/measurements", station_id=station_id, days=days, source="raw"), "ts")
-    imp = frame(api("/measurements", station_id=station_id, days=days, source="imputed"), "ts")
+@st.cache_data(ttl=30, max_entries=256, show_spinner=False)
+def show_monitor(stations, station_id, parameter, window, period_label, version):
+    # The version covers writes to derived tables even if the station's latest timestamp is unchanged.
+    station = stations.loc[stations.station_id == station_id].iloc[0]
+    raw = frame(api("/measurements", station_id=station_id, **window, source="raw"), "ts")
+    imp = frame(api("/measurements", station_id=station_id, **window, source="imputed"), "ts")
     pred = pd.DataFrame()
-    if parameter in meta["forecast_targets"]:
+    if parameter in meta["forecast_targets"] and "end" not in window:
         pred = frame(api("/predictions/latest", station_id=station_id, target=parameter), "issued_at", "target_ts")
     left, right = st.columns([1.8, 1], gap="medium")
     with left.container(border=True, key="card_trend"):
         label, unit = info[parameter]["label"], info[parameter]["unit"]
-        panel_title("Diễn biến quan trắc", f"{label} · {days} ngày dữ liệu · UTC")
+        panel_title("Diễn biến quan trắc", f"{label} · {period_label} · UTC")
         if raw.empty and imp.empty and pred.empty:
             st.info("Chưa có số đo trong cửa sổ đã chọn.")
         else:
@@ -160,14 +212,18 @@ def show_monitor(stations, station):
         active = int(stations.last_ts.notna().sum())
         st.progress(active / len(stations), text=f"{active} / {len(stations)} trạm có quan trắc")
     with st.container(border=True, key="card_latest"):
-        panel_title("Số đo gần nhất", f"{station_id} · {timestamp(station.last_ts)}")
+        if "end" in window and not raw.empty:
+            station = raw.iloc[-1]
+        when = station.get("ts") if "end" in window else station.last_ts
+        panel_title("Số đo gần nhất" if "end" not in window else "Số đo cuối khoảng đã chọn",
+                    f"{station_id} · {timestamp(when)}")
         readings = []
         for var, item in info.items():
-            value = station.get(var)
+            value = None if "end" in window and raw.empty else station.get(var)
             reading = f"{value:.2f} {escape(item['unit'])}" if pd.notna(value) else "—"
             readings.append(f'<div><span>{escape(item["label"])}</span><b>{reading}</b></div>')
         st.markdown('<div class="wq-sensors">' + "".join(readings) + "</div>", unsafe_allow_html=True)
-    hourly = frame(api("/measurements/hourly", station_id=station_id, parameter=parameter, days=days), "window_start")
+    hourly = frame(api("/measurements/hourly", station_id=station_id, parameter=parameter, **window), "window_start")
     if not hourly.empty:
         avg, missing = st.columns(2)
         with avg.container(border=True, key="card_avg"):
@@ -182,11 +238,12 @@ def show_monitor(stations, station):
 
 
 def show_forecast(station):
-    scope = api(f"/stations/{station_id}/forecast-options")
+    at = window.get("end")
+    scope = api(f"/stations/{station_id}/forecast-options", at=at)
     observed = scope["last_observed_at"]
     available = [v for v in meta["on_demand_targets"] if v in observed]
     with st.container(border=True, key="card_demand"):
-        panel_title("Dự báo tại trạm", f"Quan trắc mới nhất của trạm · {timestamp(station.last_ts)}")
+        panel_title("Dự báo tại trạm", f"Mốc kết thúc · {timestamp(at or station.last_ts)}")
         if not available:
             st.info(f"Trạm chưa có thông số quan trắc trong {scope['history_hours']} giờ dữ liệu gần nhất.")
             return
@@ -201,26 +258,41 @@ def show_forecast(station):
         model = right.selectbox("Phương pháp dự báo", options, format_func=labels.get)
         unit = info[target]["unit"]
         st.caption(f"{info[target]['label']} · Quan trắc cuối lúc {timestamp(observed[target])}")
-        selection = (station_id, target, model)
-        if st.button("Dự báo ngay", type="primary"):
-            with st.spinner("Đang tính dự báo…"):
-                result = api(f"/stations/{station_id}/forecast", target=target, model=model)
-            st.session_state["station_forecast"] = (selection, result)
+        if at:
+            st.caption("Dự báo hồi cứu từ số đo cuối trước hoặc tại mốc đã chọn.")
+        elif get_settings().topic_raw == "wq.sensor.live":
+            age = pd.Timestamp.now(tz="UTC") - pd.to_datetime(observed[target], utc=True)
+            if age >= pd.Timedelta(hours=1):
+                st.warning(f"Số đo mới nhất đã cách đây {int(age.total_seconds() // 3600)} giờ. "
+                           "Các mốc dự báo tính từ thời điểm đo cuối cùng.")
+        from wq.tuning import load
+        selection = (station_id, target, model, observed[target], at, load().model_dump_json())
         saved, result = st.session_state.get("station_forecast", (None, None))
+        refresh = saved is not None and saved[:3] == selection[:3] and saved != selection
+        if st.button("Dự báo ngay", type="primary") or refresh:
+            with st.spinner("Đang tính dự báo…"):
+                result = api(f"/stations/{station_id}/forecast", target=target, model=model, at=at,
+                             revision=selection[-1])
+            saved = selection
+            st.session_state["station_forecast"] = (saved, result)
         live = pd.DataFrame()
         if saved == selection:
             live = frame(result["predictions"], "issued_at", "target_ts")
             st.caption(f"{result['forecaster']} · {result['imputer']} · {result['history_points']} điểm lịch sử")
+            if result.get("fallback_reason") and not live.empty:
+                st.info(result["fallback_reason"] + " Tạm dùng Persistence, giữ giá trị đo cuối cho cả 4 mốc.")
+            if result["forecaster"] == "seasonal_naive":
+                st.caption("Mốc nào vẫn thiếu dữ liệu tham chiếu sẽ dùng giá trị gần nhất.")
             if live.empty:
                 st.info("Mô hình đã chọn chưa đủ lịch sử hoặc hệ số tại trạm. Bạn có thể thử phương pháp giữ giá trị gần nhất.")
             else:
                 tiles = [("clock", f"Sau {int(row.horizon_min)//60} giờ", f"{row.y_pred:.3f} {unit}",
                           timestamp(row.target_ts), "teal") for row in live.sort_values("horizon_min").itertuples()]
                 metrics(tiles)
-    if not streaming:
+    if not streaming or not live.empty:
         with st.container(border=True, key="card_sensor_history"):
-            panel_title("Quan trắc và dự báo theo yêu cầu", f"{info[target]['label']} · {days} ngày dữ liệu")
-            raw = frame(api("/measurements", station_id=station_id, days=days, source="raw"), "ts")
+            panel_title("Quan trắc và dự báo theo yêu cầu", f"{info[target]['label']} · {period_label} · UTC")
+            raw = frame(api("/measurements", station_id=station_id, **window, source="raw"), "ts")
             fig = go.Figure()
             if not raw.empty:
                 series = raw.set_index("ts")[target].asfreq(f"{meta['freq_minutes']}min")
@@ -228,12 +300,13 @@ def show_forecast(station):
             if not live.empty:
                 fig.add_trace(go.Scatter(x=live.target_ts, y=live.y_pred, name=result["forecaster"], mode="markers"))
             draw(fig, 285, unit)
+    if not streaming:
         return
     with st.container(border=True, key="card_forecast_history"):
-        panel_title("Dự báo và quan trắc", f"{station_id} · {days} ngày dữ liệu")
+        panel_title("Dự báo và quan trắc", f"{station_id} · {period_label} · UTC")
         horizons = meta["forecast_horizons_min"]
         h = st.radio("Khoảng dự báo", horizons, horizontal=True, format_func=lambda m: f"{m//60} giờ")
-        history = frame(api("/predictions", station_id=station_id, target=target, horizon_min=h, days=days),
+        history = frame(api("/predictions", station_id=station_id, target=target, horizon_min=h, **window),
                         "issued_at", "target_ts")
         if history.empty:
             st.info("Chưa có dự báo do luồng streaming ghi trong khoảng đã chọn.")
@@ -246,7 +319,7 @@ def show_forecast(station):
             draw(fig, 285, "mg/L")
     with st.container(border=True, key="card_accuracy"):
         panel_title("Sai số dự báo trực tuyến", "So với quan trắc nhận được sau khi phát dự báo")
-        scores = pd.DataFrame(api("/predictions/accuracy", station_id=station_id, target=target))
+        scores = pd.DataFrame(api("/predictions/accuracy", station_id=station_id, target=target, **window))
         if scores.empty:
             st.info("Chưa có cặp dự báo và quan trắc để chấm.")
         else:
@@ -277,7 +350,7 @@ def show_pipeline(pm):
 @st.fragment(run_every="10s" if auto else None)
 def main_view():
     try:
-        pm = api("/pipeline/metrics", limit=300)
+        pm = api("/pipeline/metrics", limit=300 if page == "Pipeline" else 1)
         totals, latency = pm["totals"], pm["latency"]
         p95 = latency[-1].get("latency_p95_ms") if latency else None
         metrics([
@@ -288,26 +361,39 @@ def main_view():
         ])
         if page in ("Giám sát", "Dự báo"):
             current_stations = frame(api("/stations"), "last_ts")
+            active_ids = current_stations.loc[current_stations.last_ts.notna(), "station_id"] if not current_stations.empty else []
+            if only_active and set(active_ids) != set(ids):
+                st.rerun()
+            station_count.caption(f"{len(active_ids)} / {len(current_stations)} trạm đã có dữ liệu")
             selected = current_stations.loc[current_stations.get("station_id", pd.Series(dtype=str)) == station_id]
             if selected.empty:
                 st.info("Trạm vừa thay đổi trong danh mục. Hãy chọn lại trạm.")
             elif page == "Giám sát":
-                show_monitor(current_stations, selected.iloc[0])
+                version = (totals, latency[-1]["id"] if latency else None,
+                           pm["progress"][-1]["id"] if pm["progress"] else None)
+                show_monitor(current_stations, station_id, parameter, window, period_label, version)
             else:
                 show_forecast(selected.iloc[0])
         elif page == "Pipeline":
+            last_write = timestamp(latency[-1]["recorded_at"]) if latency else "—"
             st.caption(f"Quan trắc mới nhất · {timestamp(totals['max_event_time'])}   |   "
+                       f"Spark ghi số đo lần cuối · {last_write}   |   "
                        + (f"Độ trễ p95 batch gần nhất · {p95/1000:.2f} s" if p95 is not None else "Chưa có độ trễ p95"))
             show_pipeline(pm)
         else:
             with st.container(border=True, key="card_alerts"):
-                panel_title("Nhật ký cảnh báo", "Tối đa 500 cảnh báo mới nhất trên toàn mạng lưới")
-                alerts = frame(api("/alerts", limit=500), "ts", "created_at")
+                panel_title("Nhật ký cảnh báo", "Tối đa 500 đợt trong khoảng đã chọn · Gộp các mốc liên tiếp cách nhau 15 phút")
+                st.caption("Tín hiệu lưu lượng giúp rà soát nguy cơ lũ hoặc thiếu nước. Cần đối chiếu bản tin chính thức. Giờ UTC.")
+                alerts = frame(api("/alerts", limit=500, flow_only=flow_only, grouped=True, **window), "ts", "first_ts")
                 if alerts.empty:
                     st.info("Chưa ghi nhận cảnh báo.")
                 else:
-                    st.dataframe(alerts[["ts", "station_id", "parameter", "value", "threshold", "rule", "severity", "message"]],
-                                 width="stretch", hide_index=True)
+                    st.dataframe(alerts[["first_ts", "ts", "samples", "station_id", "rule", "value", "threshold",
+                                         "message", "parameter", "severity"]].rename(columns={
+                        "first_ts": "Bắt đầu", "ts": "Mốc cuối", "samples": "Số mốc", "station_id": "Trạm",
+                        "value": "Giá trị cuối", "threshold": "Ngưỡng cuối", "message": "Ghi chú tại mốc cuối",
+                        "parameter": "Chỉ số", "rule": "Quy tắc", "severity": "Mức độ"}),
+                        width="stretch", hide_index=True)
     except requests.RequestException as error:
         st.error(f"Chưa lấy được dữ liệu từ API. {error}")
 

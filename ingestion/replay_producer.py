@@ -74,6 +74,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--partitions", type=int, default=contracts.TOPIC_PARTITIONS)
     ap.add_argument("--lake", default=s.lake_path)
     ap.add_argument("--split", default="test", choices=list(contracts.SPLITS), help="giai đoạn dữ liệu phát lại")
+    ap.add_argument("--chunk-days", type=int, default=0, help="Giới hạn số ngày Silver đọc vào RAM mỗi lần")
     ap.add_argument("--start", help="ghi đè thời điểm bắt đầu (ISO)")
     ap.add_argument("--end", help="ghi đè thời điểm kết thúc (ISO, exclusive)")
     ap.add_argument("--stations", nargs="*")
@@ -95,8 +96,32 @@ def main(argv: list[str] | None = None) -> None:
 
     lo, hi = contracts.SPLITS[args.split]
     start, end = args.start or lo, args.end or hi
+    if args.chunk_days < 0:
+        ap.error("--chunk-days must be non-negative")
+    if args.chunk_days and (args.max_stations or args.limit or args.late_log or args.rate):
+        ap.error("Dùng --chunk-days cho replay theo thời gian, bỏ tùy chọn này khi benchmark")
+    if not args.chunk_days:
+        replay_window(args, start, end, 0)
+        return
+    cursor, stop = pd.to_datetime([start, end], utc=True)
+    sent = 0
+    while cursor < stop:
+        until = min(stop, cursor + pd.Timedelta(days=args.chunk_days))
+        count = replay_window(args, cursor.tz_localize(None).isoformat(),
+                              until.tz_localize(None).isoformat(), sent)
+        sent += count
+        if args.dry_run and count:
+            return
+        cursor = until
+    if not sent:
+        sys.exit(f"Không có dữ liệu Silver trong [{start}, {end})")
+
+
+def replay_window(args, start, end, offset):
     t_load = time.time()
     df = load_replay_frame(args.lake, start, end, args.stations)
+    if df.empty and args.chunk_days:
+        return 0
     if df.empty:
         sys.exit(f"Không có dữ liệu silver trong [{start}, {end}). Hãy chạy batch ETL trước.")
     if args.max_stations and df["station_id"].nunique() > args.max_stations:
@@ -111,9 +136,9 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.dry_run:
         sids = df["station_id"].tolist()
-        for i in range(3):
+        for i in range(min(3, len(df))):
             print(f'{{"station_id":"{sids[i]}"{bodies[i]},"producer_ts":{int(time.time() * 1000)},"seq":{i}}}')
-        return
+        return len(df)
 
     # Lịch gửi: thời điểm (giây thực, tính từ lúc bắt đầu) mà message gốc i đến hạn
     n, K = len(bodies), max(1, args.replicate)
@@ -121,7 +146,7 @@ def main(argv: list[str] | None = None) -> None:
         due = np.arange(n, dtype="float64") * K / args.rate
     else:
         due = (event_s - event_s[0]).astype("float64") / args.speedup
-    rng = random.Random(args.seed)
+    rng = random.Random(args.seed + offset)
     if args.late_fraction > 0:  # message trễ: lùi thời điểm gửi => đến Kafka SAU các message mới hơn
         late = np.array([rng.random() < args.late_fraction for _ in range(n)])
         delay = late * np.array([rng.uniform(0.5, 1.0) * args.late_max_seconds for _ in range(n)])
@@ -169,7 +194,7 @@ def main(argv: list[str] | None = None) -> None:
                     producer.poll(min(wait, 0.05))
                 key = sids[i] + suf
                 for _ in range(2 if i in dup else 1):
-                    payload = f'{{"station_id":"{key}"{bodies[i]},"producer_ts":{int(time.time() * 1000)},"seq":{sent}}}'
+                    payload = f'{{"station_id":"{key}"{bodies[i]},"producer_ts":{int(time.time() * 1000)},"seq":{offset + sent}}}'
                     while True:
                         try:
                             producer.produce(args.topic, key=key, value=payload, on_delivery=on_delivery)
@@ -185,11 +210,17 @@ def main(argv: list[str] | None = None) -> None:
                 last_report, last_sent = now, sent
     except KeyboardInterrupt:
         print("Dừng theo yêu cầu.")
+        raise SystemExit(130)
     finally:
-        producer.flush(30)
+        pending = producer.flush(30)
     dt = time.monotonic() - t0
     print(f"Hoàn tất: {sent:,} message trong {dt:.1f}s ({sent / max(dt, 1e-9):,.0f} msg/s), lỗi giao nhận={errors['n']}")
+    if pending or errors["n"]:
+        raise SystemExit(f"Kafka pending={pending}, errors={errors['n']}")
+    return sent
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32" and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8")
     main()

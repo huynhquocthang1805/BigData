@@ -10,7 +10,9 @@ import pandas as pd
 from wq import contracts
 from wq.evaluation import apply_mask, make_mask, score_imputation
 from wq.io import read_silver
-from wq.models.baselines import LOCFImputer
+from wq.models.baselines import AnnualImputer, LOCFImputer, WindowImputer
+from batch.annual_features import OUTPUT
+from wq.tuning import load
 from wq.models.forecast_experiment import FEATURES, evaluate_forecast
 from wq.models.imputers_tv3 import KalmanImputer
 
@@ -22,12 +24,17 @@ def train_station(station: str, split: str, task: str, missing_type: str, missin
     if train.empty or evaluation.empty:
         raise ValueError("Trạm cần có dữ liệu Silver trong cả giai đoạn huấn luyện và đánh giá.")
 
+    config = load()
     if task == "imputation":
         mask = make_mask(evaluation, missing_rate, missing_type, seed=42)
         masked = apply_mask(evaluation, mask)
         scores = []
         kalman = KalmanImputer()
-        for model in (LOCFImputer(), kalman):
+        models = [LOCFImputer(), WindowImputer("ewm", config.window),
+                  WindowImputer("rolling_median", config.window), kalman]
+        if OUTPUT.is_file():
+            models.append(AnnualImputer(config.year_decay))
+        for model in models:
             started = perf_counter()
             model.fit(train)
             fit_s = perf_counter() - started
@@ -42,7 +49,9 @@ def train_station(station: str, split: str, task: str, missing_type: str, missin
         result["coverage_pct"] = 100 * result.n_scored.div(result.n_masked.where(result.n_masked.gt(0)))
         return result.assign(station_id=station, split=split), None, _serialize(kalman)
 
-    scores, preview, estimators = evaluate_forecast(train, evaluation, target=target, include_preview=True)
+    scores, preview, estimators = evaluate_forecast(train, evaluation, target=target, include_preview=True,
+                                                    alpha=config.ridge_alpha)
+    scores["ridge_alpha"] = config.ridge_alpha
     if scores.empty:
         raise ValueError(f"Trạm chưa đủ số đo {contracts.LABELS_VI[target]} để huấn luyện và chấm dự báo.")
     artifact = {"station_id": station, "target": target,

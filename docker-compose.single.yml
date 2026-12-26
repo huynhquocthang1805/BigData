@@ -1,0 +1,24 @@
+# Lightweight replay on one host. Reuses the existing local Silver lake.
+services:
+  spark-master:
+    profiles: [cluster]
+  spark-worker-1:
+    profiles: [cluster]
+  spark-worker-2:
+    profiles: [cluster]
+  stream-processor:
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      WQ_SPARK_MASTER: "local[2]"
+      WQ_SHUFFLE_PARTITIONS: "4"
+      WQ_MAX_OFFSETS_PER_TRIGGER: "4000"
+      WQ_CHECKPOINT_PATH: /state/checkpoints
+      WQ_LAKE_PATH: /state/lake
+    volumes:
+      - single-state:/state
+volumes:
+  single-state:

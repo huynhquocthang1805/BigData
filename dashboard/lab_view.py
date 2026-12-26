@@ -5,14 +5,78 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from batch.forecast_vn import estimate, read_observations
 from dashboard.design import MODEL_COLORS, chart
 from dashboard.model_lab import train_station
 from wq import contracts
 from wq.config import get_settings
 
 
+def show_vietnam():
+    st.subheader("Ước tính theo dữ liệu trạm Việt Nam")
+    target = st.selectbox("Chỉ số trong CSV", contracts.CORE_VARIABLES, format_func=contracts.LABELS_VI.get)
+    st.caption(f"Cần ba cột station_id, ts, {target} ({contracts.UNITS[target]}). "
+               "Mỗi trạm một dòng mỗi 15 phút. Ví dụ thời gian 2025-01-01 07:15 theo giờ Việt Nam.")
+    upload = st.file_uploader("Dữ liệu quan trắc CSV", type="csv", max_upload_size=10)
+    if upload is None:
+        return
+    try:
+        upload.seek(0)
+        data = read_observations(upload, target)
+        station = st.selectbox("Mã trạm trong CSV", data.station_id.unique())
+        frame = data[data.station_id == station]
+        days = sorted(frame.ts.dt.date.unique())
+        if len(days) < 9:
+            st.info("Cần ít nhất 9 ngày tại trạm để chia ba tập và đánh giá dự báo trước 24 giờ.")
+            return
+        st.caption(f"{len(frame):,} dòng · {days[0]} đến {days[-1]} · Chọn mô hình theo RMSE validation, "
+                   "sau đó đo sai số trên test. Các ngày trước validation dùng để huấn luyện.")
+        left, right = st.columns(2)
+        valid = left.date_input("Bắt đầu validation", days[min(len(days) - 6, int(len(days) * .7))],
+                                min_value=days[0], max_value=days[-1])
+        test = right.date_input("Bắt đầu test", days[min(len(days) - 3, int(len(days) * .85))],
+                                min_value=days[0], max_value=days[-1])
+        if st.button("Huấn luyện và dự báo tại trạm", type="primary"):
+            result = estimate(frame, target, valid, test)
+            st.dataframe(result, hide_index=True, width="stretch")
+            if result.prediction.isna().any():
+                st.warning("Một số kỳ dự báo thiếu dữ liệu đầu vào ở cuối chuỗi.")
+            st.download_button("Tải dự báo và sai số", result.to_csv(index=False), "du_bao_tram.csv",
+                               "text/csv", on_click="ignore")
+    except (ValueError, TypeError, OverflowError) as error:
+        st.error(f"Kiểm tra cột dữ liệu, đơn vị và mốc chia tập. {error}")
+
+
 def show_lab(station_labels, selected_station=None):
-    recorded, forecast, training = st.tabs(["Điền khuyết 235 trạm", "Benchmark dự báo", "Huấn luyện theo trạm"])
+    recorded, forecast, training, vietnam, yearly = st.tabs(
+        ["Điền khuyết 235 trạm", "Benchmark dự báo", "Huấn luyện theo trạm", "Trạm Việt Nam", "Theo năm"])
+    with yearly:
+        from wq.hydrology import annual
+        stats = annual()
+        if stats.empty:
+            st.info("Chưa có đặc trưng năm. Chạy python -m batch.annual_features với thư mục Silver.")
+        else:
+            options = sorted(set(station_labels).intersection(stats.station_id))
+            if options:
+                a, b = st.columns(2)
+                sid = a.selectbox("Trạm so sánh", options, format_func=station_labels.get,
+                                  index=options.index(selected_station) if selected_station in options else 0)
+                var = b.selectbox("Chỉ số theo năm", contracts.VARIABLE_NAMES, format_func=contracts.LABELS_VI.get,
+                                  index=contracts.VARIABLE_NAMES.index("discharge"))
+                cols = ["year", "month", *(var + suffix for suffix in ("_n", "_p01", "_median", "_p99"))]
+                if var == "discharge":
+                    cols.append("rise_1h_p99")
+                table = stats.loc[stats.station_id == sid, cols].copy()
+                table["year"] = table.year.astype(str)
+                st.plotly_chart(px.line(table, x="month", y=var + "_median", color="year", markers=True,
+                                        labels={"year": "Năm", "month": "Tháng",
+                                                var + "_median": f"Trung vị ({contracts.UNITS[var]})"}),
+                                width="stretch")
+                st.caption("n là số mốc có dữ liệu. P01 và P99 là phân vị 1% và 99% mỗi tháng. "
+                           "Cảnh báo lưu lượng chỉ tham chiếu cùng tháng của các năm trước.")
+                st.dataframe(table, hide_index=True, width="stretch")
+    with vietnam:
+        show_vietnam()
     with recorded, st.container(border=True, key="card_imputation_lab"):
         st.subheader("Benchmark điền khuyết trên 235 trạm")
         paths = [p for p in (Path("data/report/imputation-test.csv"), Path("data/report/imputation-valid.csv"))
