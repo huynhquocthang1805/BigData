@@ -86,7 +86,7 @@ docker compose version
 docker info --format '{{.Swarm.LocalNodeState}}'
 hostname
 hostname -I
-git clone --branch feature/waterscope-operations --single-branch https://github.com/huynhquocthang1805/BigData.git WaterScope
+git clone --branch main --single-branch https://github.com/huynhquocthang1805/BigData.git WaterScope
 cd WaterScope
 git rev-parse HEAD
 ```
