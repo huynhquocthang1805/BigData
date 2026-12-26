@@ -13,8 +13,10 @@ services:
       SPARK_DAEMON_MEMORY: 512m
       TZ: UTC
     volumes:
-      - ./data/annual_features.parquet:/app/data/annual_features.parquet:ro
-      - ./data/live_profile_2023_2025.parquet:/app/data/live_profile_2023_2025.parquet:ro
+      - ./wq:/app/wq:ro
+      - ./batch:/app/batch:ro
+      - ./streaming:/app/streaming:ro
+      - ./data/worker-profiles:/app/data:ro
     networks:
       default:
         aliases: ["${WQ_NODE_NAME}"]

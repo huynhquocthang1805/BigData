@@ -1,5 +1,7 @@
 # Water Quality Monitoring, Imputation & Prediction — Big Data Pipeline
 
+[Chạy trên hai máy vật lý và huấn luyện GAN, GAIN, PGAIN](docs/gan_va_cum_spark.md) · [So sánh điền khuyết](http://localhost:8501/?view=imputation) · [Theo dõi worker](http://localhost:8501/?view=pipeline)
+
 [Hướng dẫn vận hành WaterScope](docs/van_hanh_waterscope.md) · [Chọn khoảng thời gian](http://localhost:8501/) · [Cảnh báo](http://localhost:8501/?view=alerts) · [Quản trị](http://localhost:8501/?view=admin)
 
 Hệ thống Big Data giám sát chất lượng nước từ **dữ liệu cảm biến liên tục (15 phút) của USGS**:

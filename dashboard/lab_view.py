@@ -49,7 +49,7 @@ def show_vietnam():
 
 def show_lab(station_labels, selected_station=None):
     recorded, forecast, training, vietnam, yearly = st.tabs(
-        ["Điền khuyết 235 trạm", "Benchmark dự báo", "Huấn luyện theo trạm", "Trạm Việt Nam", "Theo năm"])
+        ["So sánh điền khuyết", "Benchmark dự báo", "Huấn luyện theo trạm", "Trạm Việt Nam", "Theo năm"])
     with yearly:
         from wq.hydrology import annual
         stats = annual()
@@ -78,9 +78,10 @@ def show_lab(station_labels, selected_station=None):
     with vietnam:
         show_vietnam()
     with recorded, st.container(border=True, key="card_imputation_lab"):
-        st.subheader("Benchmark điền khuyết trên 235 trạm")
-        paths = [p for p in (Path("data/report/imputation-test.csv"), Path("data/report/imputation-valid.csv"))
-                 if p.is_file()]
+        st.subheader("Kết quả điền khuyết đã đo")
+        paths = sorted(Path("data/report").glob("imputation-*.csv"))
+        paths = [p for p in paths if {"method", "variable", "missing_type", "missing_rate", "causal", "rmse",
+                                      "mae", "seed", "n_masked", "n_scored"} <= set(pd.read_csv(p, nrows=0))]
         if paths:
             path = st.selectbox("Tập kết quả điền khuyết", paths, format_func=lambda p: p.stem)
             scores = pd.read_csv(path)
@@ -114,9 +115,9 @@ def show_lab(station_labels, selected_station=None):
                              "coverage_pct": st.column_config.NumberColumn("Độ phủ (%)", format="%.2f"),
                              "seeds": "Số seed",
                          })
-            st.download_button("Tải CSV benchmark 235 trạm", path.read_bytes(), path.name, "text/csv")
+            st.download_button("Tải CSV benchmark điền khuyết", path.read_bytes(), path.name, "text/csv")
         else:
-            st.info("Chưa có CSV benchmark 235 trạm.")
+            st.info("Chưa có CSV benchmark. Mở trang Điền khuyết để thử trực tiếp trên một trạm.")
 
     with forecast, st.container(border=True, key="card_forecast_lab"):
         st.subheader("Benchmark dự báo theo thông số")
@@ -157,10 +158,9 @@ def show_lab(station_labels, selected_station=None):
             target = st.selectbox("Thông số huấn luyện", contracts.VARIABLE_NAMES,
                                   index=contracts.VARIABLE_NAMES.index(target), format_func=contracts.LABELS_VI.get)
         if task == "imputation":
-            d, e = st.columns(2)
-            missing_type = d.selectbox("Kiểu che", ["block", "random"],
-                                       format_func={"block": "Theo đoạn", "random": "Ngẫu nhiên"}.get)
-            missing_rate = e.select_slider("Tỷ lệ che (%)", [5, 10, 20, 30], value=10)
+            from dashboard.imputation_view import show_imputation
+            show_imputation(station, split)
+            return
         st.caption("Huấn luyện trên 2023–2024. Chọn mô hình trên validation và báo cáo sai số trên test.")
         submit = st.button("Huấn luyện và đánh giá", type="primary", disabled=station is None)
         if submit:
@@ -188,7 +188,7 @@ def show_lab(station_labels, selected_station=None):
             metrics, models = st.columns(2)
             metrics.download_button("Tải CSV thí nghiệm", scores.to_csv(index=False), f"{station}-{task}-{split}.csv",
                                     "text/csv")
-            model_name = "kalman" if task == "imputation" else "ridge"
+            model_name = "ridge"
             suffix = f"-{target}" if task == "forecast" and target != "dissolved_oxygen" else ""
             models.download_button(f"Tải mô hình {model_name}", artifact, f"{station}-{model_name}{suffix}.joblib",
                                    "application/octet-stream")

@@ -180,7 +180,12 @@ class KalmanImputer(BaseImputer):
 
 
 def main() -> None:
+    from functools import partial
+    from pathlib import Path
+    from tempfile import NamedTemporaryFile
     from wq.io import read_silver
+    from wq.models.adversarial import AdversarialImputer, METHODS
+    from wq.tuning import load
     # Dùng tên module chuẩn để nạp được joblib trong tiến trình khác.
     from wq.models import imputers_tv3
 
@@ -191,27 +196,48 @@ def main() -> None:
         "kalman": imputers_tv3.KalmanImputer,
     }
     parser = argparse.ArgumentParser(description="Fit và xuất imputer causal trên split train.")
-    parser.add_argument("--method", choices=models, required=True)
+    parser.add_argument("--method", choices=[*models, *METHODS], required=True)
+    parser.add_argument("--steps", type=int, help="Adversarial optimization steps per station")
     parser.add_argument("--out", required=True)
     parser.add_argument("--lake", help="Data lake train. Mặc định đọc WQ_LAKE_PATH.")
     parser.add_argument("--stations", choices=("core", "all"), default="core",
                         help="all = fit trên mọi trạm trong lake (235 trạm), từng trạm chạy trên Spark executor")
     parser.add_argument("--master", help="Spark master khi --stations all, ví dụ spark://spark-master:7077")
     args = parser.parse_args()
+    if args.method in METHODS:
+        cfg = load()
+        models[args.method] = partial(AdversarialImputer, args.method,
+                                      steps=cfg.gan_steps if args.steps is None else args.steps,
+                                      lr=cfg.gan_lr, top_k=cfg.pearson_k)
     if args.stations == "all":
         from wq.config import get_settings
         from wq.spark_ml import fit_by_station, read_silver_sdf
         from wq.spark_utils import build_spark
 
         spark = build_spark("wq-fit-imputer-tv3", master=args.master)
-        train = read_silver_sdf(spark, args.lake or get_settings().lake_path, None, *SPLITS["train"])
-        model = fit_by_station(train, models[args.method])
-        print(f"{len(getattr(model, 'parameters_', getattr(model, 'models_', {}))):,} trạm ->", model.save(args.out))
-        return
-    train = read_silver("core", *SPLITS["train"], lake=args.lake)
-    if train.empty:
-        parser.error("Không đọc được dòng train từ silver.")
-    print(models[args.method]().fit(train).save(args.out))
+        try:
+            train = read_silver_sdf(spark, args.lake or get_settings().lake_path, None, *SPLITS["train"])
+            if train.isEmpty():
+                parser.error("Không đọc được dòng train từ silver.")
+            model = fit_by_station(train, models[args.method])
+        finally:
+            spark.stop()
+    else:
+        train = read_silver("core", *SPLITS["train"], lake=args.lake)
+        if train.empty:
+            parser.error("Không đọc được dòng train từ silver.")
+        model = models[args.method]().fit(train)
+    path = Path(args.out)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        temp = Path(tmp.name)
+    try:
+        model.save(temp)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+    print(model.name, len(getattr(model, "stations_", getattr(model, "parameters_", getattr(model, "models_", {})))),
+          "stations ->", path)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ seed riêng cho từng trạm nên số liệu khác chút so với bản pandas
 from __future__ import annotations
 
 import argparse
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 
@@ -19,14 +20,15 @@ from wq.contracts import CORE_VARIABLES, SPLITS, UNITS
 from wq.evaluation import apply_mask, make_mask, score_imputation
 from wq.io import read_silver
 from wq.models.baselines import LOCFImputer
+from wq.models.adversarial import AdversarialImputer, METHODS
 from wq.models.imputers_tv3 import IterativeImputer, KalmanImputer, KNNImputer, LinearInterpolationImputer
 
 
-def run_benchmark(train: pd.DataFrame, truth: pd.DataFrame, seeds: list[int]) -> pd.DataFrame:
+def run_benchmark(train: pd.DataFrame, truth: pd.DataFrame, seeds: list[int], factories=None) -> pd.DataFrame:
     if train.empty or truth.empty or train["ts"].max() >= truth["ts"].min():
         raise ValueError("Cần dữ liệu train và đánh giá ở hai khoảng thời gian tách biệt.")
 
-    models = (LOCFImputer(), LinearInterpolationImputer(), KNNImputer(), IterativeImputer(), KalmanImputer())
+    models = [factory() for factory in (factories or FACTORIES).values()]
     fit_times = {}
     for model in models:
         started = perf_counter()
@@ -78,6 +80,7 @@ def plot_rmse(scores: pd.DataFrame, path: Path) -> None:
 
 FACTORIES = {cls().name: cls for cls in (LOCFImputer, LinearInterpolationImputer, KNNImputer, IterativeImputer,
                                           KalmanImputer)}
+AVAILABLE = {**FACTORIES, **{m: partial(AdversarialImputer, m) for m in METHODS}}
 
 
 def run_spark(args) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -91,7 +94,7 @@ def run_spark(args) -> tuple[pd.DataFrame, pd.DataFrame]:
     ids = core_station_ids() if args.stations == "core" else None
     train = read_silver_sdf(spark, args.train_lake or lake, ids, *SPLITS["train"])
     truth = read_silver_sdf(spark, args.eval_lake or lake, ids, *SPLITS[args.split])
-    return imputation_benchmark(train, truth, FACTORIES, args.seeds)
+    return imputation_benchmark(train, truth, {m: AVAILABLE[m] for m in args.methods}, args.seeds)
 
 
 def main() -> None:
@@ -100,6 +103,7 @@ def main() -> None:
     parser.add_argument("--eval-lake", help="Data lake chứa split đánh giá. Mặc định đọc WQ_LAKE_PATH.")
     parser.add_argument("--split", choices=("valid", "test"), default="test")
     parser.add_argument("--seeds", type=int, nargs="+", default=[42, 43, 44])
+    parser.add_argument("--methods", nargs="+", choices=list(AVAILABLE), default=list(FACTORIES))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--plot", type=Path, help="Đường dẫn xuất biểu đồ RMSE.")
     parser.add_argument("--stations", choices=("core", "all"), default="core",
@@ -118,18 +122,18 @@ def main() -> None:
             parts.to_csv(args.per_station_out, index=False)
         if args.plot:
             plot_rmse(scores, args.plot)
-        print(f"Spark: {parts['station_id'].nunique()} trạm, {len(scores):,} kết quả trong {perf_counter() - t0:.1f} s"
-              f" → {args.out}")
+        print(f"Spark: {parts['station_id'].nunique()} stations, {len(scores):,} scores in {perf_counter() - t0:.1f} s"
+              f" -> {args.out}")
         return
 
     train = read_silver("core", *SPLITS["train"], lake=args.train_lake)
     truth = read_silver("core", *SPLITS[args.split], lake=args.eval_lake)
-    scores = run_benchmark(train, truth, args.seeds)
+    scores = run_benchmark(train, truth, args.seeds, {m: AVAILABLE[m] for m in args.methods})
     args.out.parent.mkdir(parents=True, exist_ok=True)
     scores.to_csv(args.out, index=False)
     if args.plot:
         plot_rmse(scores, args.plot)
-    print(f"{len(train):,} dòng train, {len(truth):,} dòng {args.split}, {len(scores):,} kết quả → {args.out}")
+    print(f"{len(train):,} train rows, {len(truth):,} {args.split} rows, {len(scores):,} scores -> {args.out}")
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ st.set_page_config(page_title="WaterScope · Quan trắc USGS", page_icon="💧"
 st.markdown(stylesheet(), unsafe_allow_html=True)
 brand()
 initial_page = {"test": "Kiểm chứng", "forecast": "Dự báo", "admin": "Quản trị", "alerts": "Cảnh báo",
+                "imputation": "Điền khuyết", "pipeline": "Pipeline",
                 "models": "Mô hình"}.get(st.query_params.get("view"), "Giám sát")
 page = st.sidebar.radio("Điều hướng", list(PAGES), index=list(PAGES).index(initial_page),
                         label_visibility="collapsed", key="navigation", width="stretch")
@@ -65,11 +66,25 @@ if page == "Kiểm chứng":
     show_targets()
     st.stop()
 
-if page == "Mô hình":
+if page in ("Mô hình", "Điền khuyết"):
     catalog = Path(get_settings().stations_file)
     if not catalog.is_file():
         catalog = Path("config/stations_large.json")
     catalog_rows = json.loads(catalog.read_text(encoding="utf-8"))["stations"]
+    if page == "Điền khuyết":
+        from dashboard.imputation_view import show_imputation
+        hero(page, "So sánh trên cùng số đo ẩn và tải mô hình theo trạm.", "Silver · USGS")
+        ids = [row["station_id"] for row in catalog_rows]
+        labels = {row["station_id"]: f"{row['station_id']} · {row['name']}" for row in catalog_rows}
+        preferred = st.session_state.get("selected_station", st.query_params.get("station"))
+        station = st.sidebar.selectbox("Trạm thử nghiệm", ids, format_func=labels.get,
+                                       index=ids.index(preferred) if preferred in ids else 0)
+        st.session_state["selected_station"] = station
+        split = st.sidebar.radio("Tập đánh giá", ["valid", "test"],
+                                 format_func={"valid": "Validation · 01–06/2025", "test": "Test · 07–12/2025"}.get)
+        with st.container(border=True):
+            show_imputation(station, split)
+        st.stop()
     hero(page, "So sánh sai số, huấn luyện theo trạm và xuất kết quả.", "Silver · USGS")
     show_lab({row["station_id"]: f"{row['station_id']} · {row['name']}" for row in catalog_rows},
              st.session_state.get("selected_station", st.query_params.get("station")))
@@ -143,6 +158,9 @@ if page in ("Giám sát", "Dự báo"):
         parameter = st.sidebar.selectbox("Thông số", param_keys, index=param_keys.index(parameter),
                                          format_func=lambda v: info[v]["label"])
         st.session_state["selected_param"] = parameter
+        comparison = st.sidebar.multiselect("So sánh thêm trạm", [s for s in ids if s != station_id],
+                                           format_func=labels.get, max_selections=3,
+                                           placeholder="Chọn tối đa 3 trạm")
     try:
         default_days = min(90, max(1, int(st.session_state.get("selected_days", st.query_params.get("days", 3)))))
     except ValueError:
@@ -165,7 +183,8 @@ hero(page, page_detail, "API kết nối", True, station_id)
 
 
 @st.cache_data(ttl=30, max_entries=256, show_spinner=False)
-def show_monitor(stations, station_id, parameter, window, period_label, version):
+def show_monitor(stations, station_id, parameter, window, period_label, comparison, version):
+    csv = None
     # The version covers writes to derived tables even if the station's latest timestamp is unchanged.
     station = stations.loc[stations.station_id == station_id].iloc[0]
     raw = frame(api("/measurements", station_id=station_id, **window, source="raw"), "ts")
@@ -177,7 +196,7 @@ def show_monitor(stations, station_id, parameter, window, period_label, version)
     with left.container(border=True, key="card_trend"):
         label, unit = info[parameter]["label"], info[parameter]["unit"]
         panel_title("Diễn biến quan trắc", f"{label} · {period_label} · UTC")
-        if raw.empty and imp.empty and pred.empty:
+        if raw.empty and imp.empty and pred.empty and not comparison:
             st.info("Chưa có số đo trong cửa sổ đã chọn.")
         else:
             fig = go.Figure()
@@ -202,7 +221,23 @@ def show_monitor(stations, station_id, parameter, window, period_label, version)
                 if rule["parameter"] == parameter:
                     fig.add_hline(y=rule["threshold"], line=dict(color=COLORS["threshold"], dash="dot", width=1),
                                   annotation_text=rule["rule"], annotation_position="top left")
+            export = [raw] if not raw.empty else []
+            for other in comparison:
+                same_window = window
+                if "days" in window and pd.notna(station.last_ts):
+                    same_window = {"start": (station.last_ts - pd.Timedelta(days=window["days"])).isoformat(),
+                                   "end": station.last_ts.isoformat()}
+                second = frame(api("/measurements", station_id=other, source="raw", **same_window), "ts")
+                if second.empty or not second[parameter].notna().any():
+                    st.caption(f"{other} chưa có {label.lower()} trong khoảng này.")
+                    continue
+                export.append(second)
+                fig.add_trace(go.Scatter(x=second.ts, y=second[parameter], mode="lines", name=other,
+                                         connectgaps=False))
             draw(fig, 325, unit)
+            if export:
+                values = pd.concat(export, ignore_index=True)[["station_id", "ts", parameter]]
+                csv = values.to_csv(index=False)
     with right.container(border=True, key="card_map"):
         panel_title("Mạng lưới trạm", f"{number(len(stations))} trạm trong danh mục")
         station_map(stations, station_id)
@@ -235,6 +270,7 @@ def show_monitor(stations, station_id, parameter, window, period_label, version)
             fig = go.Figure(go.Bar(x=hourly.window_start, y=hourly.missing_rate*100, marker_color=COLORS["imputed"]))
             fig.update_yaxes(range=[0, 100])
             draw(fig, 205, "%")
+    return csv
 
 
 def show_forecast(station):
@@ -327,6 +363,8 @@ def show_forecast(station):
 
 
 def show_pipeline(pm):
+    from dashboard.cluster_view import show_cluster
+    show_cluster()
     latency = frame(pm["latency"], "recorded_at")
     progress = frame(pm["progress"], "recorded_at")
     with st.container(border=True, key="card_latency"):
@@ -371,7 +409,9 @@ def main_view():
             elif page == "Giám sát":
                 version = (totals, latency[-1]["id"] if latency else None,
                            pm["progress"][-1]["id"] if pm["progress"] else None)
-                show_monitor(current_stations, station_id, parameter, window, period_label, version)
+                csv = show_monitor(current_stations, station_id, parameter, window, period_label, comparison, version)
+                if csv:
+                    st.download_button("Tải số đo CSV", csv, f"{parameter}.csv", "text/csv", on_click="ignore")
             else:
                 show_forecast(selected.iloc[0])
         elif page == "Pipeline":
