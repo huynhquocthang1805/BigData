@@ -277,6 +277,10 @@ git push -u origin quang/TV2
 
 ### 6.3 Kiểm tra và merge tự động
 
+0. **Tự mở PR**: push lên nhánh của mình (bất kỳ nhánh nào trừ `main`) là workflow `Auto PR` mở PR vào `main` nếu nhánh
+   có commit mới và chưa có PR; ngoài ra workflow quét mọi nhánh mỗi 30 phút. Không cần tự mở PR, nhưng vẫn nên vào PR
+   bổ sung mã việc, cách chạy lại và kết quả theo mẫu. Đang làm dở mà chưa muốn merge thì đặt tên nhánh `wip/...`, bắt
+   đầu commit bằng `WIP`, hoặc chuyển PR về Draft.
 1. **CI** (GitHub Actions) chạy `pytest` mỗi khi PR được mở, có push mới, chuyển từ Draft sang sẵn sàng hoặc đổi nhánh
    đích; xem kết quả ở tab Checks của PR.
 2. **Tự động merge**: CI pass xong, workflow `Auto-merge` kiểm tra PR theo các luật ở mục 6.4 (máy tự kiểm tra được,
@@ -290,6 +294,9 @@ git push -u origin quang/TV2
 
 PR chỉ được tự merge khi CI pass, PR vào `main`, không phải Draft, từ nhánh nằm trong repo này (không phải fork) của
 thành viên có quyền ghi, và không vướng điều nào dưới đây:
+
+(PR do `Auto PR` mở được tính là của người đã push nhánh. Người push là admin của repo, tức TV1, thì không vướng hai
+luật đầu, vì đó là các luật chờ TV1 duyệt; hai luật sau áp dụng cho mọi người.)
 
 - Sửa `.github/`, `docker-compose.yml`, `docker/`, `deploy/`, `streaming/`, `Makefile`, các file `.env*`, cấu hình pytest
   (`pytest.ini`, `setup.cfg`, `pyproject.toml`), data contract (`wq/contracts.py`, `docs/data_contract.md`) hoặc chính
