@@ -61,3 +61,36 @@ def test_models_data_and_large_files_are_blocked():
     assert check(pr(), [f("notebooks/tv4_out.parquet")], {}, REPO)
     assert check(pr(), [f("notebooks/tv2_eda.ipynb")], {"notebooks/tv2_eda.ipynb": 6 * 1024 * 1024}, REPO)
     assert check(pr(), [f("models/old.joblib", "removed")], {}, REPO) == []
+
+
+BOT = "github-actions[bot]"
+
+
+def bot_pr(pusher="member", head_repo=REPO):
+    p = pr(head_repo=head_repo, assoc="NONE")
+    p["user"] = {"login": BOT}
+    p["body"] = f"<!-- auto-pr pusher:{pusher} -->\nPR tự mở"
+    return p
+
+
+def test_pr_opened_by_auto_pr_counts_as_the_pusher():
+    from scripts.automerge_gate import author
+    assert check(bot_pr(), TV3_PR, {}, REPO) == []
+    assert author(bot_pr("taita2005")) == "taita2005"
+    assert author(pr()) == "member"
+    bad = bot_pr()
+    bad["body"] = "không có dòng đánh dấu"
+    assert author(bad) is None
+    # bot mở PR từ fork (không thể xảy ra với Auto PR) vẫn bị chặn
+    assert check(bot_pr(head_repo="someone/BigData"), [], {}, REPO)
+
+
+def test_admin_skips_only_the_rules_waiting_for_tv1():
+    infra = [f(".github/workflows/ci.yml", "modified"), f("streaming/stream_processor.py", "modified"),
+             f("benchmarks/bench_large.py", "modified"), f("docs/TEAM_TASKS.md", "modified")]
+    assert check(pr(), infra, {}, REPO)
+    assert check(pr(), infra, {}, REPO, admin=True) == []
+    # luật về test, mô hình và kích thước vẫn áp dụng cho admin
+    assert check(pr(), [f("tests/test_models.py", "removed")], {}, REPO, admin=True)
+    assert check(pr(), [f("models/x.joblib")], {}, REPO, admin=True)
+    assert check(pr(), [f("a.ipynb")], {"a.ipynb": 6 * 1024 * 1024}, REPO, admin=True)
